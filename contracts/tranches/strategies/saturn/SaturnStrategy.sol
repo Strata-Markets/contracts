@@ -13,21 +13,20 @@ import { IsUSDat } from "./IsUSDat.sol";
 
 /**
  * @title SaturnStrategy
- * @notice Strategy for the Saturn sUSDat vault (ERC4626 with STRCon-based yield).
+ * @notice Strategy for the Saturn sUSDat vault (ERC4626 with STRC-based yield).
  *
  * Architecture:
- *   - Deposits: USDat is deposited into sUSDat (market-mode deposit fee applies in V2).
+ *   - Deposits: USDat is deposited into sUSDat (0.1% deposit fee applies).
  *     sUSDat shares can also be deposited directly.
  *   - Withdrawals: sUSDat shares via erc20Cooldown (instant with configurable cooldown).
- *     USDat via unstakeCooldown -> SaturnCooldownRequestImpl (async via WithdrawalQueueERC721).
- *   - totalAssets: Reports real spot NAV via sUSDat.convertToAssets (no smoothing).
- *     Junior tranche absorbs STRCon price volatility. Senior earns a fixed benchmark.
+ *     USDat via unstakeCooldown → SaturnCooldownRequestImpl (async via WithdrawalQueueERC721).
+ *   - totalAssets: Reports real spot NAV via sUSDat.previewRedeem (no smoothing).
+ *     Junior tranche absorbs STRC price volatility. Senior earns a fixed benchmark.
  *
  * @dev Follows the same patterns as sUSDeStrategy. Key differences:
- *   - deposit() returns actual post-fee base value (sUSDat.convertToAssets(sharesReceived))
+ *   - deposit() returns actual post-fee base value (sUSDat.previewRedeem(sharesReceived))
  *   - ensureRedeemable() uses balance check (sUSDat.maxWithdraw always returns 0)
  *   - convertToAssets/convertToTokens use raw ERC4626 conversion (avoids sUSDat deposit fee in previewMint/previewDeposit)
- *   - V2: totalAssets() is fail-closed - reverts when module oracles cannot price
  */
 contract SaturnStrategy is Strategy {
 
@@ -54,51 +53,11 @@ contract SaturnStrategy is Strategy {
 
     mapping(address token => TTokenConfig) public tokenConfigs;
 
-    /** Junior Premium Fee - anti-dilution protection
-     *
-     * When STRC drops, Junior PPS drops (Juniors cover Seniors). New depositors could buy
-     * Juniors cheaply, diluting existing holders. The premium fee charges new Junior depositors
-     * the difference between the rolling max PPS and the current PPS, keeping the value with
-     * existing Junior holders.
-     *
-     * The max PPS is tracked across 4 quarter-window slots (7 days each). When the oldest
-     * quarter expires, the effective max falls back to the next highest quarter instead of
-     * dropping to zero. This prevents cliff-edge premium decay and makes timing attacks harder.
-     */
-
-    /// @notice Junior tranche vault address (set via setJrtVault)
-    address public jrtVault;
-
-    /// @notice Quarter-window max PPS tracking for graduated premium decay
-    struct QuarterData {
-        uint128 maxPPS;   // Max PPS observed during this quarter (18 decimals)
-        uint128 epoch;    // Absolute epoch number = timestamp / QUARTER_DURATION
-    }
-    QuarterData[4] public quarters;
-
-    /// @notice Quarter duration for the rolling max window
-    uint256 private constant QUARTER_DURATION = 7 days;
-
-    /// @notice Number of quarter slots tracked
-    uint256 private constant NUM_QUARTERS = 4;
-
-    /// @notice Total protection window = QUARTER_DURATION * NUM_QUARTERS = 28 days
-    uint256 public constant JRT_PREMIUM_WINDOW = QUARTER_DURATION * NUM_QUARTERS;
-
-    /// @notice Safety cap to prevent underflow in Tranche.quoteDeposit (saturnFee + premiumBps must be < 10000)
-    uint256 private constant MAX_PREMIUM_BPS = 9500;
-
     /// @dev sUSDat._decimalsOffset() = 12, used for manual ceil conversion
     uint256 private constant DECIMALS_OFFSET = 1e12;
 
-    /// @dev USDat has 6 decimals -> PPS scaling factor = 10^(18-6) * 1e18 = 1e30
-    uint256 private constant PPS_SCALING = 1e30;
-
     event CooldownsChanged(uint256 jrt, uint256 srt);
     event TokenConfigChanged(address token, TTokenConfig config);
-    event JrtVaultSet(address jrtVault);
-    event MaxJrtPricePerShareUpdated(uint256 pps, uint256 timestamp);
-    event MaxJrtPricePerShareReset();
 
     error TokenDepositPaused(address tranche, address token);
     error TokenWithdrawalPaused(address tranche, address token);
@@ -152,26 +111,18 @@ contract SaturnStrategy is Strategy {
 
         SafeERC20.safeTransferFrom(IERC20(token), owner, address(this), tokenAmount);
 
-        uint256 result;
         if (token == address(USDat)) {
             SafeERC20.forceApprove(USDat, address(sUSDat), tokenAmount);
             uint256 sharesReceived = sUSDat.deposit(tokenAmount, address(this));
             // Return actual base value after sUSDat's deposit fee
-            result = sUSDat.convertToAssets(sharesReceived);
-        } else if (token == address(sUSDat)) {
-            // already transferred in ↑
-            result = baseAssets;
-        } else {
-            revert UnsupportedToken(token);
+            uint256 baseAssetsNet = sUSDat.convertToAssets(sharesReceived);
+            return baseAssetsNet;
         }
-
-        // NOTE: Do NOT call updateMaxJrtPricePerShare() here.
-        // At this point, accounting.nav has not been updated yet (updateBalanceFlow runs
-        // after strategy.deposit returns), so cdo.totalAssets(jrtVault) would treat
-        // this deposit's principal as yield gain, inflating maxPPS.
-        // Instead, call updateMaxJrtPricePerShare() via keeper or after accounting sync.
-
-        return result;
+        if (token == address(sUSDat)) {
+            // already transferred in ↑
+            return baseAssets;
+        }
+        revert UnsupportedToken(token);
     }
 
     /**
@@ -257,7 +208,7 @@ contract SaturnStrategy is Strategy {
     /**
      * @notice Calculates the total assets managed by this strategy
      * @dev Returns the real spot value of all sUSDat shares held, including STRC price component.
-     *      No smoothing applied - Junior tranche absorbs STRC price volatility.
+     *      No smoothing applied — Junior tranche absorbs STRC price volatility.
      * @return baseAssets The total amount of USDat managed by this strategy
      */
     function totalAssets () public view returns (uint256 baseAssets) {
@@ -424,159 +375,16 @@ contract SaturnStrategy is Strategy {
     }
 
     /**
-     * @notice Returns the deposit fee percentage for the underlying protocol + Junior premium
-     * @dev V2: sUSDat.depositFeeBps() returns market-mode-dependent value.
-     *      When the caller is the Junior tranche (msg.sender == jrtVault), an additional
-     *      premium fee is applied based on the rolling quarter-window max PPS vs current PPS.
-     *      This prevents new Junior depositors from diluting existing holders after NAV drops.
-     *
-     *      Fee matrix:
-     *        USDat  -> Junior: saturnFee + premiumBps
-     *        USDat  -> Senior: saturnFee
-     *        sUSDat -> Junior: premiumBps only
-     *        sUSDat -> Senior: 0
-     *
+     * @notice Returns the deposit fee percentage for the underlying protocol
      * @param tokenIn The token being deposited
      * @return feeBps The total deposit fee in basis points
      */
     function depositFeeBps (address tokenIn) public view returns (uint256 feeBps) {
         if (tokenIn == address(sUSDat)) {
-            // sUSDat has no Saturn deposit fee, but Junior premium applies
-            if (msg.sender == jrtVault) {
-                uint256 premium = _juniorPremiumBps();
-                // Cap at MAX_PREMIUM_BPS to prevent quoteDeposit underflow
-                return premium > MAX_PREMIUM_BPS ? MAX_PREMIUM_BPS : premium;
-            }
             return 0;
         }
-        // USDat: Saturn fee + Junior premium (if caller is jrtVault)
-        uint256 saturnFee = sUSDat.depositFeeBps();
-        if (msg.sender == jrtVault) {
-            uint256 premium = _juniorPremiumBps();
-            uint256 totalFee = saturnFee + premium;
-            // Cap total at 9999 bps to prevent underflow in Tranche.quoteDeposit
-            return totalFee > 9999 ? 9999 : totalFee;
-        }
-        return saturnFee;
-    }
-
-    /**
-     * ============================================
-     *        Junior Premium Fee Functions
-     * ============================================
-     */
-
-    /**
-     * @notice Computes the Junior tranche price per share (18 decimals)
-     * @dev Replicates StrataCDO.calculatePricePerShare(assets, supply, 6):
-     *      PPS = assets * 10^(18-6) * 1e18 / supply = assets * 1e30 / supply
-     *      Uses IStrataCDO.totalAssets(jrtVault) which reads live NAV from the strategy.
-     * @return PPS in 18-decimal format (1e18 = $1.00)
-     */
-    function _jrtPricePerShare() internal view returns (uint256) {
-        uint256 assets = cdo.totalAssets(jrtVault);
-        uint256 supply = IERC20(jrtVault).totalSupply();
-        if (supply == 0) return 1e18;
-        return Math.mulDiv(assets, PPS_SCALING, supply, Math.Rounding.Floor);
-    }
-
-    /**
-     * @notice Computes the effective max PPS across all non-expired quarter slots
-     * @dev Iterates all 4 quarter slots, includes only those within the last NUM_QUARTERS epochs.
-     *      Returns 0 if no valid quarters exist (all expired or never set).
-     * @return maxPPS The highest PPS from all valid quarter slots
-     */
-    function effectiveMaxPPS() public view returns (uint256 maxPPS) {
-        uint128 currentEpoch = uint128(block.timestamp / QUARTER_DURATION);
-        for (uint256 i = 0; i < NUM_QUARTERS; i++) {
-            QuarterData storage q = quarters[i];
-            if (q.epoch > 0 && currentEpoch - q.epoch < NUM_QUARTERS) {
-                if (q.maxPPS > maxPPS) {
-                    maxPPS = q.maxPPS;
-                }
-            }
-        }
-    }
-
-    /**
-     * @notice Calculates the Junior premium fee in basis points
-     * @dev Premium = (effectiveMaxPPS - currentPPS) / effectiveMaxPPS * 10000
-     *      Uses quarter-window max for graduated decay instead of cliff expiry.
-     *      Returns 0 if:
-     *        - jrtVault is not set
-     *        - effectiveMaxPPS is 0 (no valid quarters)
-     *        - currentPPS >= effectiveMaxPPS (no drop)
-     * @return premiumBps The premium fee in basis points
-     */
-    function _juniorPremiumBps() internal view returns (uint256) {
-        if (jrtVault == address(0)) return 0;
-
-        uint256 maxPPS = effectiveMaxPPS();
-        if (maxPPS == 0) return 0;
-
-        uint256 currentPPS = _jrtPricePerShare();
-        if (currentPPS >= maxPPS) return 0;
-
-        // premiumBps = (maxPPS - currentPPS) / maxPPS * 10000
-        uint256 premiumBps = (maxPPS - currentPPS) * 10000 / maxPPS;
-
-        // Safety cap: ensure saturnFee + premiumBps < 10000 bps
-        if (premiumBps > MAX_PREMIUM_BPS) {
-            premiumBps = MAX_PREMIUM_BPS;
-        }
-        return premiumBps;
-    }
-
-    /**
-     * @notice Updates the current quarter's max Junior PPS
-     * @dev Must be called by a keeper (or admin) when accounting is synced.
-     *      Do NOT call from within strategy.deposit() - at that point accounting.nav
-     *      has not been updated yet, and cdo.totalAssets(jrtVault) would be inflated.
-     *      Each quarter slot self-expires via epoch comparison. When a new epoch starts,
-     *      the old slot is cleared automatically.
-     */
-    function updateMaxJrtPricePerShare() public {
-        if (jrtVault == address(0)) return;
-
-        uint128 currentEpoch = uint128(block.timestamp / QUARTER_DURATION);
-        uint256 slotIndex = currentEpoch % NUM_QUARTERS;
-        QuarterData storage q = quarters[slotIndex];
-
-        // If this slot belongs to an older epoch, clear it for the new epoch
-        if (q.epoch != currentEpoch) {
-            q.epoch = currentEpoch;
-            q.maxPPS = 0;
-        }
-
-        uint128 currentPPS = uint128(_jrtPricePerShare());
-        if (currentPPS > q.maxPPS) {
-            q.maxPPS = currentPPS;
-            emit MaxJrtPricePerShareUpdated(currentPPS, block.timestamp);
-        }
-    }
-
-    /**
-     * @notice Admin override to reset the Junior premium immediately
-     * @dev Clears all quarter slots, effectively disabling the premium until
-     *      the next updateMaxJrtPricePerShare() call sets a new baseline.
-     */
-    function resetMaxJrtPricePerShare() external onlyRole(UPDATER_STRAT_CONFIG_ROLE) {
-        for (uint256 i = 0; i < NUM_QUARTERS; i++) {
-            quarters[i].maxPPS = 0;
-            quarters[i].epoch = 0;
-        }
-        emit MaxJrtPricePerShareReset();
-    }
-
-    /**
-     * @notice Sets the Junior tranche vault address for premium fee calculation
-     * @dev Must be called during deployment after both CDO and strategy are initialized.
-     *      Can also be called to update if the Junior vault changes (unlikely).
-     * @param jrtVault_ The Junior tranche vault address
-     */
-    function setJrtVault(address jrtVault_) external onlyRole(UPDATER_STRAT_CONFIG_ROLE) {
-        jrtVault = jrtVault_;
-        emit JrtVaultSet(jrtVault_);
+        // USDat: Saturn fee
+        return sUSDat.depositFeeBps();
     }
 
     /**
