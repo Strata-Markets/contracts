@@ -164,7 +164,7 @@ export abstract class DeploymentsBase<T extends ICdoDeploymentsBase = any> {
         impl: IBeaconProxy
     }[]>
 
-    protected abstract ensureStrategy(
+    abstract ensureStrategy(
         cdo: StrataCDO,
         acm: AccessControlManager,
         erc20Cooldown: ERC20Cooldown,

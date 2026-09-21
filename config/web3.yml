@@ -106,34 +106,30 @@ accounts:
   - name: timelock/eth/strata
     address: '0xB2A3CF69C97AFD4dE7882E5fEE120e4efC77B706'
     platform: 'eth'
-    operator:
-      - 'safe/eth/admin'
+    type: 'timelock'
+    operator: 'safe/eth/admin'
 
 
   - name: timelock/monad/strata
     address: '0x28AB384D2E064BdA3ebeD85eE63c140BDb8cE118'
     platform: 'monad'
-    operator:
-      - 'safe/monad/strata'
+    operator: 'safe/monad/strata'
 
   - name: timelock/eth/config
     address: '0x90de209907c5a4BF527A75fC16aBD639c77aaff4'
     platform: 'eth'
-    operator:
-      - 'safe/eth/admin'
+    operator: 'safe/eth/admin'
 
 
   - name: timelock/plasma/strata
     address: '0xA62B204099277762d1669d283732dCc1B3AA96CE'
     platform: 'eth'
-    operator:
-      - 'safe/plasma/strata'
+    operator: 'safe/plasma/strata'
 
   - name: timelock/plasma/config
     address: '0x1516d031CcaE6c73f4cC106474Ae87628a403660'
     platform: 'eth'
-    operator:
-      - 'safe/plasma/strata'
+    operator: 'safe/plasma/strata'
 
 
   - name: safe/eth/treasury

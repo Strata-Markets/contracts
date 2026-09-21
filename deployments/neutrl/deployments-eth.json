@@ -576,5 +576,18 @@
     "gas": "670259",
     "deployer": "0x296400D87BE5cFB63C5025904cD006EBB23d15d5",
     "timestamp": 1770313375
+  },
+  {
+    "id": "ConstantAprPairProvider",
+    "name": "ConstantAprPairProvider",
+    "main": "./0xc/hardhat/ConstantAprPairProvider/ConstantAprPairProvider.ts",
+    "bytecodeHash": "0x8d6c28eef0d547c4ad35be33b63a9b1e9c33842d52d686e69667b80175b48bf4",
+    "address": "0xEe4f20Ca489a11a3ED3F3080EA568e2f9F266568",
+    "block": 26005486,
+    "tx": "0x89556c8cae1e32a73f1b89bbecf5db35a0674f947c1e604a0eab18e872d464f9",
+    "gas": 278665,
+    "deployer": "0x296400D87BE5cFB63C5025904cD006EBB23d15d5",
+    "timestamp": 1789747752,
+    "verified": "2026-09-18T16:09:23.833Z"
   }
 ]

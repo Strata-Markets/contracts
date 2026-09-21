@@ -310,9 +310,16 @@
       {
         "slot": 2,
         "position": 0,
+        "name": "valuationKeeper",
+        "size": 160,
+        "type": "address"
+      },
+      {
+        "slot": 3,
+        "position": 0,
         "name": "__gap$",
-        "size": 12288,
-        "type": "uint256[48]"
+        "size": 12032,
+        "type": "uint256[47]"
       },
       {
         "slot": 50,
@@ -324,9 +331,16 @@
       {
         "slot": 51,
         "position": 0,
+        "name": "migrationBitmap",
+        "size": 256,
+        "type": "uint256"
+      },
+      {
+        "slot": 52,
+        "position": 0,
         "name": "__gap",
-        "size": 12544,
-        "type": "uint256[49]"
+        "size": 12288,
+        "type": "uint256[48]"
       },
       {
         "slot": 100,
