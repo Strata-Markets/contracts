@@ -13,6 +13,7 @@ import { $require } from 'dequanto/utils/$require';
 const test = await $hh.create('nestopal', {
     forked: 'latest',
     fresh: true,
+    chainId: 1,
 });
 
 UTest.create({
