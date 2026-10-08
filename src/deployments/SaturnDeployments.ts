@@ -124,7 +124,7 @@ export class SaturnDeployments extends DeploymentsBase<{
         ];
     }
 
-    protected async ensureStrategy(
+    public async ensureStrategy(
         cdo: StrataCDO,
         acm: AccessControlManager,
         erc20Cooldown: ERC20Cooldown,

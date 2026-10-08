@@ -106,8 +106,7 @@ accounts:
   - name: timelock/eth/strata
     address: '0xB2A3CF69C97AFD4dE7882E5fEE120e4efC77B706'
     platform: 'eth'
-    operator:
-      - 'safe/eth/admin'
+    operator: 'safe/eth/admin'
 
 
   - name: timelock/monad/strata
