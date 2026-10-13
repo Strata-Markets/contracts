@@ -8,8 +8,9 @@ import { MKRAlphaTranche } from './strats/MKRAlphaTranche';
 import { SaturnTranche } from './strats/SaturnTranche';
 import { FigureTranche } from './strats/FigureTranche';
 import { NestOpalTranche } from './strats/NestOpalTranche';
+import { NaraTranche } from './strats/NaraTranche';
 
-export type TCDOKey = 'ethena' | 'neutrl' | 'mhyper' | 'mkralpha' | 'mm1usd' | 'mrox' | 'saturn' | 'figure' | 'spkMhyperIso' | 'nestopal';
+export type TCDOKey = 'ethena' | 'neutrl' | 'mhyper' | 'mkralpha' | 'mm1usd' | 'mrox' | 'saturn' | 'figure' | 'spkMhyperIso' | 'nestopal' | 'nara';
 export interface ICDO {
     // token symbol
     base: string;
@@ -394,6 +395,7 @@ export const Tranches: Record<TCDOKey, ICDO> = {
     saturn: SaturnTranche,
     figure: FigureTranche,
     nestopal: NestOpalTranche,
+    nara: NaraTranche,
 };
 
 export const ContractsIDMapping = {
@@ -413,4 +415,5 @@ export const ContractsPrefixMapping = {
     mrox: 'MROX',
     saturn: 'Saturn',
     nestopal: 'NestOpal',
+    nara: 'Nara',
 } as Record<TCDOKey, string>;

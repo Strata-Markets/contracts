@@ -53,6 +53,9 @@ const Tokens = {
         address: '0x119Dd7dAFf816f29D7eE47596ae5E4bdC4299165',
         decimals: 6,
     },
+    // Nara
+    NaraUSD: { address: Addresses.eth.NaraUSD, decimals: 18 },
+    NaraUSDPlus: { address: Addresses.eth.NaraUSDPlus, decimals: 18 },
 } as Record<string, Partial<IToken>>;
 
 export const Eth: IPlatform = {

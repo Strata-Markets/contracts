@@ -10,6 +10,9 @@ export const Addresses = {
         sNUSD: '0x08EFCC2F3e61185D0EA7F8830B3FEc9Bfa2EE313',
         NUSD: '0xE556ABa6fe6036275Ec1f87eda296BE72C811BCE',
 
+        NaraUSD: '0x5C6263904CCFD3Bcf1aAa6e7063dDd29743b3Bb7',
+        NaraUSDPlus: '0x1aa23CDFC941f6b54251C72012A9Bfa4bF5394D6',
+
         // https://etherscan.io/token/0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD
         sUSDS: '0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD',
         pUSDe: '0xA62B204099277762d1669d283732dCc1B3AA96CE',
@@ -36,5 +39,7 @@ export const Addresses = {
 
     NUSD?: TEth.Address;
     sNUSD?: TEth.Address;
+    NaraUSD?: TEth.Address;
+    NaraUSDPlus?: TEth.Address;
     SparkUSDCVault?: TEth.Address;
 }>;
