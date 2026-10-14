@@ -213,7 +213,7 @@ abstract contract ERC4626Strategy is Strategy {
      * @param tokenAmount The amount denominated in the requested token
      * @param receiver The account that will receive the withdrawal
      */
-    function reduceReserve(address token, uint256 tokenAmount, address receiver) external virtual onlyCDO {
+    function reduceReserve(address token, uint256 tokenAmount, address receiver) public virtual onlyCDO {
         if (token == _shareToken) {
             erc20Cooldown.transfer(IERC20(_shareToken), receiver, receiver, tokenAmount, 0);
             return;

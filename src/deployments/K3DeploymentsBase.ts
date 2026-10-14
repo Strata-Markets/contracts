@@ -1,0 +1,124 @@
+import memd from 'memd';
+import { AccessControlManager } from '@0xc/hardhat/AccessControlManager/AccessControlManager';
+import { TEth } from 'dequanto/models/TEth';
+import { $require } from 'dequanto/utils/$require';
+import { StrataCDO } from '@0xc/hardhat/StrataCDO/StrataCDO';
+import { ERC20Cooldown } from '@0xc/hardhat/ERC20Cooldown/ERC20Cooldown';
+import { UnstakeCooldown } from '@0xc/hardhat/UnstakeCooldown/UnstakeCooldown';
+import { $address } from 'dequanto/utils/$address';
+import { MockUSDe } from '@0xc/hardhat/MockUSDe/MockUSDe';
+import { TrancheDepositor } from '@0xc/hardhat/TrancheDepositor/TrancheDepositor';
+import { DeploymentsBase, IDeploymentsBaseParams } from './DeploymentsBase';
+import { IStrategy } from '@0xc/hardhat/IStrategy/IStrategy';
+import { IBeaconProxy } from 'dequanto/contracts/deploy/proxy/ProxyDeployment';
+import { MockERC20 } from '@0xc/hardhat/MockERC20/MockERC20';
+import { K3Strategy } from '@0xc/hardhat/K3Strategy/K3Strategy';
+import { K3AprPairProvider } from '@0xc/hardhat/K3AprPairProvider/K3AprPairProvider';
+import { K3CooldownRequestImpl } from '@0xc/hardhat/K3CooldownRequestImpl/K3CooldownRequestImpl';
+import { IK3Vault } from '@0xc/hardhat/IK3Vault/IK3Vault';
+import { MockK3Vault } from '@0xc/hardhat/MockK3Vault/MockK3Vault';
+import { Tranche } from '@0xc/hardhat/Tranche/Tranche';
+
+type TUnderlyingTokens = {
+    k3Vault: IK3Vault
+}
+
+export class K3DeploymentsBase extends DeploymentsBase<{
+    Tokens: TUnderlyingTokens
+    Strategy: K3Strategy
+}> {
+    constructor(params: IDeploymentsBaseParams) {
+        let versions = params.cdoInfo?.ContractVersions;
+        super({
+            cdo: 'k3usde',
+            ...params,
+            cdoInfo: {
+                ...params.cdoInfo,
+                ContractVersions: {
+                    ...versions,
+                    accounting: 'dys',
+                    accountingOptions: {
+                        ...versions?.accountingOptions,
+                        useNavAtReconciliation: true,
+                    },
+                },
+            },
+        });
+    }
+
+    async ensureFeedProvider() {
+        let { contract: provider } = await this.ds.ensure(K3AprPairProvider);
+        return { provider };
+    }
+
+    @memd.deco.memoize({ perInstance: true })
+    async ensureUnderlying(): Promise<{ base: MockUSDe } & TUnderlyingTokens> {
+        if (this.ds.client.network === 'hardhat') {
+            let base = await this.ds.ensureContract(MockERC20, {
+                arguments: ['USDe', 18],
+            });
+            let { contract: k3Vault } = await this.ds.ensureWithProxy(MockK3Vault, {
+                initialize: [base.address, this.owner.address],
+            });
+            return {
+                base: base as any,
+                k3Vault: new IK3Vault(k3Vault.address, this.ds.client),
+            };
+        }
+
+        let baseAddress = $require.Address(this.platform.Tokens.USDe.address);
+        let vaultAddress = $require.Address(this.platform.Tokens.k3USDe.address);
+        return {
+            base: new MockUSDe(baseAddress, this.ds.client),
+            k3Vault: new IK3Vault(vaultAddress, this.ds.client),
+        };
+    }
+
+    async ensureUnstakeImplemenetations(): Promise<{ token: TEth.Address; impl: IBeaconProxy }[]> {
+        let { k3Vault } = await this.ensureUnderlying();
+        let { contractBeaconProxy: k3CooldownRequestImpl } = await this.ds.ensureWithBeacon(K3CooldownRequestImpl, {
+            id: this.getContractId('K3CooldownRequestBeacon'),
+            arguments: [k3Vault.address],
+            initialize: [$address.ZERO, $address.ZERO],
+        });
+
+        return [
+            { token: k3Vault.address, impl: k3CooldownRequestImpl },
+        ];
+    }
+
+    protected async ensureStrategy(
+        cdo: StrataCDO,
+        acm: AccessControlManager,
+        erc20Cooldown: ERC20Cooldown,
+        unstakeCooldown: UnstakeCooldown,
+    ): Promise<{ strategy: K3Strategy }> {
+        let { k3Vault } = await this.ensureUnderlying();
+        let { contract: strategy } = await this.ds.ensureWithProxy(K3Strategy, {
+            arguments: [k3Vault.address],
+            initialize: [
+                this.owner.address,
+                acm.address,
+                cdo.address,
+                erc20Cooldown.address,
+                unstakeCooldown.address,
+            ],
+        });
+        return { strategy };
+    }
+
+    async configureCooldowns(strategy: IStrategy): Promise<void> {
+    }
+
+    async configureDepositor(depositor: TrancheDepositor) {
+        let { base } = await this.ensureUnderlying();
+        let cdo = await this.get(StrataCDO);
+        let jrtVault = await this.get(Tranche, { id: 'Jrt' });
+
+        let status = await depositor.tranches(jrtVault.address, base.address);
+        if (status === false) {
+            await depositor.$receipt().addCdo(this.owner, cdo.address);
+        }
+        return depositor;
+    }
+}

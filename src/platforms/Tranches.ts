@@ -10,7 +10,19 @@ import { FigureTranche } from './strats/FigureTranche';
 import { NestOpalTranche } from './strats/NestOpalTranche';
 import { NaraTranche } from './strats/NaraTranche';
 
-export type TCDOKey = 'ethena' | 'neutrl' | 'mhyper' | 'mkralpha' | 'mm1usd' | 'mrox' | 'saturn' | 'figure' | 'spkMhyperIso' | 'nestopal' | 'nara';
+export type TCDOKey = 'ethena'
+    | 'neutrl'
+    | 'mhyper'
+    | 'mkralpha'
+    | 'mm1usd'
+    | 'mrox'
+    | 'saturn'
+    | 'figure'
+    | 'spkMhyperIso'
+    | 'nestopal'
+    | 'nara'
+    | 'k3usde'
+    ;
 export interface ICDO {
     // token symbol
     base: string;
