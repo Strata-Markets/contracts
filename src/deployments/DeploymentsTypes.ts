@@ -9,6 +9,7 @@ import { NeutrlDeployments } from './NeutrlDeployments';
 import { SaturnDeployments } from './SaturnDeployments';
 import { NestOpalDeployments } from './NestOpalDeployments';
 import { NaraDeployments } from './NaraDeployments';
+import { K3DeploymentsBase } from './K3DeploymentsBase';
 
 export namespace DeploymentsTypes {
     export type CDOs = {
@@ -23,6 +24,7 @@ export namespace DeploymentsTypes {
         saturn: SaturnDeployments;
         nestopal: NestOpalDeployments;
         nara: NaraDeployments;
+        k3usde: K3DeploymentsBase;
     };
 
     export const Tranches = {
@@ -37,5 +39,6 @@ export namespace DeploymentsTypes {
         saturn: SaturnDeployments,
         nestopal: NestOpalDeployments,
         nara: NaraDeployments,
+        k3usde: K3DeploymentsBase,
     };
 }

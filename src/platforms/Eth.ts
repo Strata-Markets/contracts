@@ -56,6 +56,8 @@ const Tokens = {
     // Nara
     NaraUSD: { address: Addresses.eth.NaraUSD, decimals: 18 },
     NaraUSDPlus: { address: Addresses.eth.NaraUSDPlus, decimals: 18 },
+    // K3 USDe Enhanced Yield (USDe+), epoch-based ERC-7540 vault
+    k3USDe: { address: '0x333333c5DEF8368C3fCc9c378cedc0f709Fa5ECB', decimals: 18 },
 } as Record<string, Partial<IToken>>;
 
 export const Eth: IPlatform = {

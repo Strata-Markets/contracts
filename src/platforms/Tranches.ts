@@ -9,6 +9,7 @@ import { SaturnTranche } from './strats/SaturnTranche';
 import { FigureTranche } from './strats/FigureTranche';
 import { NestOpalTranche } from './strats/NestOpalTranche';
 import { NaraTranche } from './strats/NaraTranche';
+import { K3Tranche } from './strats/K3Tranche';
 
 export type TCDOKey = 'ethena'
     | 'neutrl'
@@ -408,6 +409,7 @@ export const Tranches: Record<TCDOKey, ICDO> = {
     figure: FigureTranche,
     nestopal: NestOpalTranche,
     nara: NaraTranche,
+    k3usde: K3Tranche,
 };
 
 export const ContractsIDMapping = {
@@ -428,4 +430,5 @@ export const ContractsPrefixMapping = {
     saturn: 'Saturn',
     nestopal: 'NestOpal',
     nara: 'Nara',
+    k3usde: 'K3USDe',
 } as Record<TCDOKey, string>;
