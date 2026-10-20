@@ -48,6 +48,8 @@ export const K3Tranche = <ICDO> {
         depositor: 'V4',
         accountingOptions: {
             useNavAtReconciliation: true,
+            // Deposits price at the projected NAV, redemptions at the unprojected NAV.
+            useConservativeRedemptionPrice: true,
         },
     },
     TestHelper: K3TestHelper,

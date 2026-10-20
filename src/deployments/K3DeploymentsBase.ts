@@ -28,26 +28,36 @@ export class K3DeploymentsBase extends DeploymentsBase<{
     Strategy: K3Strategy
 }> {
     constructor(params: IDeploymentsBaseParams) {
-        let versions = params.cdoInfo?.ContractVersions;
         super({
             cdo: 'k3usde',
             ...params,
-            cdoInfo: {
-                ...params.cdoInfo,
-                ContractVersions: {
-                    ...versions,
-                    accounting: 'dys',
-                    accountingOptions: {
-                        ...versions?.accountingOptions,
-                        useNavAtReconciliation: true,
-                    },
-                },
-            },
         });
+        // Patch the resolved config (Tranches.k3usde + overrides) instead of passing ContractVersions
+        // to super: its 1-level merge would replace K3Tranche's accountingOptions, dropping flags
+        // such as useConservativeRedemptionPrice.
+        const versions = this.cdoInfo.ContractVersions;
+        this.cdoInfo.ContractVersions = {
+            ...versions,
+            accounting: 'dys',
+            accountingOptions: {
+                ...versions?.accountingOptions,
+                useNavAtReconciliation: true,
+            },
+        };
     }
 
     async ensureFeedProvider() {
-        let { contract: provider } = await this.ds.ensure(K3AprPairProvider);
+        const acm = await this.ensureACM();
+        // Base APRs start at 0; the keeper sets them via setBaseAPR / setBaseAPRProjected.
+        let { contract: provider } = await this.ds.ensure(K3AprPairProvider, {
+            arguments: [ acm.address ],
+        });
+        if (this.accounts.safe.worker) {
+            await this.ensureRole(
+                this.ROLES.UPDATER_FEED_ROLE,
+                this.accounts.safe.worker.address
+            );
+        }
         return { provider };
     }
 
