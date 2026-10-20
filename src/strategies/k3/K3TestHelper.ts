@@ -54,19 +54,23 @@ export class K3TestHelper implements ITestHelper {
 
     /**
      * The suite writes a USDe+ balance straight into storage, so it is not part of totalSupply.
-     * Back it with real vault state: a seeder deposits USDe through a full epoch, then the seeder's
-     * shares are moved out of its balance. The net effect equals the seeder sending its USDe+ to
-     * the test account, so supply, NAV and balances stay consistent.
+     * Back it with real vault state: a seeder deposits USDe through a full epoch and the seeder's
+     * balance is reduced by the suite's amount. The net effect equals the seeder sending that much
+     * USDe+ to the test account, so supply, NAV and balances stay consistent at any vault price.
      */
     async setup () {
         const { base, k3Vault } = await this.test.factory.ensureUnderlying();
         const vault = this.vault(k3Vault.address);
         const seeder = await this.test.createAccount('k3-seeder');
-        const sharesExpected = $bigint.toWei(SUITE_TOKEN_BALANCE, await vault.decimals());
+        const sharesNeeded = $bigint.toWei(SUITE_TOKEN_BALANCE, await vault.decimals());
 
-        $require.eq(await vault.totalSupply(), 0n, `Seeding assumes an empty K3 vault (price 1:1)`);
+        // Settle an epoch the live operator may have left frozen, so the seed lands in a clean epoch.
+        await this.settleFrozenEpoch();
 
-        const assets = $bigint.toWei(SUITE_TOKEN_BALANCE, 18);
+        // Settlement mints floor(assets * (supply + 1) / (nav + 1)) shares; add 1% headroom.
+        const [ nav, supply ] = await Promise.all([ vault.totalAssets(), vault.totalSupply() ]);
+        const assets = sharesNeeded * (nav + 1n) / (supply + 1n) * 101n / 100n + 1n;
+
         const usde = new ERC20(base.address, this.test.client);
         await $erc20.setBalanceAny(usde, seeder, assets);
         await usde.$receipt().approve(seeder, vault.address, assets);
@@ -75,8 +79,9 @@ export class K3TestHelper implements ITestHelper {
         await this.settleEpoch();
 
         await vault.$receipt().deposit(seeder, await vault.maxDeposit(seeder.address), seeder.address);
-        $require.eq(await vault.balanceOf(seeder.address), sharesExpected, `Seeder received unexpected USDe+ amount`);
-        await $erc20.setBalanceAny(vault as any as ERC20, seeder, 0n);
+        const seederShares = await vault.balanceOf(seeder.address);
+        $require.True(seederShares >= sharesNeeded, `Seeder got ${seederShares} USDe+, needs ${sharesNeeded}`);
+        await $erc20.setBalanceAny(vault as any as ERC20, seeder, seederShares - sharesNeeded);
     }
 
     /**
@@ -90,7 +95,17 @@ export class K3TestHelper implements ITestHelper {
         amount?: number
         apr?: number | bigint
     }) {
+        const { strategy } = this.test.tranches;
+        const { k3Vault } = await this.test.factory.ensureUnderlying();
+        const vault = this.vault(k3Vault.address);
+
+        const pending = await strategy.pendingAssets();
+        $require.True(pending > 0n, `Expected pending USDe deposits before settlement`);
+
         await this.settleEpoch();
+
+        // All strategy USDe deposits were requested in one epoch and are now claimable 1:1 in assets.
+        $require.eq(await vault.maxDeposit(strategy.address), pending, `Settled deposits are not claimable`);
         return {
             navGainExpect: 0n
         };
@@ -105,7 +120,18 @@ export class K3TestHelper implements ITestHelper {
         return '2s';
     }
 
+    /**
+     * Called after a USDe redemption request. The withdrawal must already have claimed the
+     * settled deposit epoch (deposit finalization); then the operator settles the redemption.
+     */
     async finalizeUnderlyingUnstake () {
+        const { strategy } = this.test.tranches;
+        const { k3Vault } = await this.test.factory.ensureUnderlying();
+        const vault = this.vault(k3Vault.address);
+
+        $require.eq(await strategy.pendingAssets(), 0n, `Strategy did not finalize its settled deposits`);
+        $require.eq(await vault.maxDeposit(strategy.address), 0n, `Strategy left claimable deposits in K3`);
+
         await this.settleEpoch();
     }
 
@@ -120,24 +146,36 @@ export class K3TestHelper implements ITestHelper {
     /**
      * Same operator steps as the mainnet dry run on Oct 15 (epochs 1 and 2):
      * closeEpoch -> move USDe into the vault to cover redemptions -> settleEpoch at the current NAV.
-     * The vault sends any surplus back to the operator during settlement.
      */
     private async settleEpoch () {
-        const { base, k3Vault } = await this.test.factory.ensureUnderlying();
+        const { k3Vault } = await this.test.factory.ensureUnderlying();
         const vault = this.vault(k3Vault.address);
         const operator = await this.getOperator();
 
-        await this.test.client.debug.setBalance(operator.address, 10n ** 18n);
+        await this.settleFrozenEpoch();
         await vault.$receipt().closeEpoch(operator);
+        await this.settleFrozenEpoch();
+    }
 
-        const usde = new ERC20(base.address, this.test.client);
-        const operatorBalance = await usde.balanceOf(operator.address);
-        if (operatorBalance > 0n) {
-            await usde.$receipt().transfer(operator, vault.address, operatorBalance);
+    private async settleFrozenEpoch () {
+        const { base, k3Vault } = await this.test.factory.ensureUnderlying();
+        const vault = this.vault(k3Vault.address);
+        // uint40 is typed as number in the binding but can come back as bigint at runtime.
+        const epochId = Number(await vault.frozenEpochId());
+        if (epochId === 0) {
+            return;
         }
-
-        const epochId = await vault.frozenEpochId();
+        const operator = await this.getOperator();
+        const usde = new ERC20(base.address, this.test.client);
         const nav = await vault.totalAssets();
+
+        // Redemptions pay at most nav + 1. Make sure the operator can cover them, then move its USDe
+        // into the vault. The vault sends any surplus back to the operator during settlement.
+        const operatorBalance = await usde.balanceOf(operator.address);
+        if (operatorBalance < nav + 1n) {
+            await $erc20.setBalanceAny(usde, operator, nav + 1n);
+        }
+        await usde.$receipt().transfer(operator, vault.address, await usde.balanceOf(operator.address));
         await vault.$receipt().settleEpoch(operator, epochId, nav);
     }
 
@@ -145,6 +183,7 @@ export class K3TestHelper implements ITestHelper {
         const { k3Vault } = await this.test.factory.ensureUnderlying();
         const address = await this.vault(k3Vault.address).smartAccount();
         $require.True($address.isEmpty(address) === false, `K3 vault has no smartAccount`);
+        await this.test.client.debug.setBalance(address, 10n ** 18n);
         return {
             address,
             type: 'impersonated'
