@@ -94,9 +94,10 @@ export class K3TestHelper implements ITestHelper {
     }
 
     /**
-     * K3 exposes no on-chain APR (the provider returns 0), so the suite asks for zero rewards.
-     * Settling here at the unchanged price makes the pending strategy deposits claimable,
-     * which the redemption step needs.
+     * The K3 NAV only moves when the operator settles with a new NAV, so the real strategy gain here
+     * is 0. The suite's APR is the keeper-set baseAPR, which the accounting projects on its own
+     * (checked by the suite's Senior/Junior gain asserts). Settling at the unchanged price makes the
+     * pending strategy deposits claimable, which the redemption step needs.
      */
     async distributeRewards (params: {
         assetsBefore?: bigint
@@ -205,6 +206,14 @@ export class K3TestHelper implements ITestHelper {
         $require.True(await jrtVault.useConservativeRedemptionPrice(), `jrt: useConservativeRedemptionPrice is off`);
         $require.True(await srtVault.useConservativeRedemptionPrice(), `srt: useConservativeRedemptionPrice is off`);
         $require.True(await (accounting as any as DYSAccounting).useConservativeRedemptionPrice(), `accounting: useConservativeRedemptionPrice is off`);
+
+        // The deployment grants the keeper role (provider setters + onAprChanged) to the Safe worker.
+        const worker = this.test.factory.accounts.safe.worker;
+        if (worker != null) {
+            const acm = await this.test.factory.ensureACM();
+            const role = this.test.factory.ROLES.UPDATER_FEED_ROLE;
+            $require.True(await acm.hasRole(role, worker.address), `Safe worker ${worker.address} lacks UPDATER_FEED_ROLE`);
+        }
     }
 
     /**

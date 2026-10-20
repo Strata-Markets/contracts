@@ -9,8 +9,9 @@ import {IAccessControlManager} from "../../../governance/interfaces/IAccessContr
 /// @dev K3 yield can't be derived on-chain yet, so the keeper sets both values:
 ///      - baseAPR: conservative estimate used by the accounting via getAprPair(). In DYSAccounting it
 ///        drives the projection, so the tranche PPS rises slowly between K3 epoch settlements and
-///        mid-epoch deposits enter at the projected price. An estimate above the realized yield is
-///        absorbed by Juniors at reconciliation, so keep it on the low side.
+///        mid-epoch deposits enter at the projected price. If it overestimates the realized yield,
+///        the next K3 settlement trues the projection down and mid-epoch depositors lose the
+///        difference, so keep it on the low side.
 ///      - baseAPRProjected: optimistic estimate for the UI via getAprPairProjected(), read by CDOLens.
 ///      K3 has no benchmark, so the target APR is always 0.
 ///      APR values use the SD7x12 format (1e12 = 100%).

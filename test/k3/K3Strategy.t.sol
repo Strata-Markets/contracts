@@ -107,7 +107,7 @@ contract K3StrategyTest is Test {
         );
         accounting = DYSAccounting(
             _proxy(
-                address(new DYSAccounting(6, false, true, false, false, true)),
+                address(new DYSAccounting(6, false, true, false, true, true)),
                 abi.encodeCall(DYSAccounting.initialize, (address(this), address(acm), cdo, feed))
             )
         );
@@ -566,8 +566,50 @@ contract K3StrategyTest is Test {
         senior.redeem(half, alice, address(this));
         (, IUnstakeHandler handler) = unstake.activeRequests(address(vault), alice, 0);
         assertApproxEqAbs(vault.convertToAssets(K3CooldownRequestImpl(address(handler)).pendingShares()), redeemValue, 2);
-        // Juniors keep their NAV and receive the exiting Senior's unpaid projection.
-        assertGe(junior.totalAssets(), juniorProjectedBefore);
+        // Only the unprojected value leaves: real NAV drops by exactly redeemValue.
+        uint256 realAfter = cdo.totalAssetsUnprojected(address(junior)) + cdo.totalAssetsUnprojected(address(senior));
+        assertApproxEqAbs(realAfter, 200e6 - redeemValue, 2, "real value out = unprojected price");
+        assertApproxEqAbs(strategy.totalAssets(), 200e6 - redeemValue, 2);
+        // The exit's unpaid projection goes back to Junior real NAV; Juniors do not fund the exit.
+        assertApproxEqAbs(cdo.totalAssetsUnprojected(address(junior)), 100e6, 2);
+        assertEq(junior.totalAssets(), juniorProjectedBefore);
+    }
+
+    /// If baseAPR overestimates K3's realized yield, reconciliation unwinds the projection for both
+    /// tranches and splits the realized PnL. Mid-epoch depositors who paid the projected price lose
+    /// value, which is why baseAPR has to be conservative.
+    function testOverOptimisticBaseAprIsTruedUpAtSettlement() public {
+        junior.deposit(100e6, address(this));
+        senior.deposit(100e6, address(this));
+        _settle(0);
+        _finalizeDeposits();
+        _setBaseAprs(0.1e12, 0.2e12);
+        vm.warp(block.timestamp + 30 days);
+
+        // A mid-epoch Junior deposit pays the projected price.
+        address bob = address(0xB0B);
+        asset.mint(bob, 10e6);
+        vm.startPrank(bob);
+        asset.approve(address(junior), 10e6);
+        junior.deposit(10e6, bob);
+        vm.stopPrank();
+
+        uint256 juniorProjected = junior.totalAssets();
+        uint256 seniorProjected = senior.totalAssets();
+        assertGt(juniorProjected + seniorProjected, 210e6 + 1e6, "projected ~0.82% over 30 days");
+
+        // K3 settles with a 0.1% real gain on the invested 200e6, well below the projection.
+        // Bob's 10e6 is still a pending request, so it stays at par.
+        _settle(200.2e6);
+        accounting.onAprChanged();
+
+        uint256 realNav = strategy.totalAssets();
+        assertApproxEqAbs(realNav, 210.2e6, 1);
+        assertApproxEqAbs(junior.totalAssets() + senior.totalAssets(), realNav, 2, "trued up to the real NAV");
+        assertLt(junior.totalAssets(), juniorProjected, "Junior projection unwound");
+        assertLt(senior.totalAssets(), seniorProjected, "Senior projection unwound");
+        assertGe(senior.totalAssets(), 100e6, "Seniors keep principal");
+        assertLt(junior.convertToAssets(junior.balanceOf(bob)), 10e6, "mid-epoch depositor overpaid");
     }
 
     function _setBaseAprs(int64 baseApr, int64 baseAprProjected) internal {
