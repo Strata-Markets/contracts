@@ -29,6 +29,7 @@ import {K3Strategy} from "../../contracts/tranches/strategies/k3/K3Strategy.sol"
 import {K3CooldownRequestImpl} from
     "../../contracts/tranches/strategies/k3/K3CooldownRequestImpl.sol";
 import {K3AprPairProvider} from "../../contracts/tranches/strategies/k3/K3AprPairProvider.sol";
+import {IAccessControlManager} from "../../contracts/governance/interfaces/IAccessControlManager.sol";
 
 contract K3StrategyTest is Test {
     MockERC20 asset;
@@ -93,7 +94,8 @@ contract K3StrategyTest is Test {
         acm.grantRole(keccak256("COOLDOWN_WORKER_ROLE"), address(strategy));
         acm.grantRole(keccak256("PAUSER_ROLE"), address(this));
         acm.grantRole(keccak256("UPDATER_STRAT_CONFIG_ROLE"), address(this));
-        provider = new K3AprPairProvider();
+        acm.grantRole(keccak256("UPDATER_FEED_ROLE"), address(this));
+        provider = new K3AprPairProvider(IAccessControlManager(address(acm)));
         AprPairFeed feed = AprPairFeed(
             _proxy(
                 address(new AprPairFeed()),
@@ -105,7 +107,7 @@ contract K3StrategyTest is Test {
         );
         accounting = DYSAccounting(
             _proxy(
-                address(new DYSAccounting(6, false, true, false, false, false)),
+                address(new DYSAccounting(6, false, true, false, false, true)),
                 abi.encodeCall(DYSAccounting.initialize, (address(this), address(acm), cdo, feed))
             )
         );
@@ -118,6 +120,7 @@ contract K3StrategyTest is Test {
         asset.mint(address(this), 1_000_000e6);
         asset.approve(address(strategy), type(uint256).max);
         asset.approve(address(junior), type(uint256).max);
+        asset.approve(address(senior), type(uint256).max);
         vault.approve(address(strategy), type(uint256).max);
     }
 
@@ -509,6 +512,68 @@ contract K3StrategyTest is Test {
         assertEq(base, 0);
         assertEq(provider.getAPRbase(), 0);
         assertEq(timestamp, block.timestamp);
+        (target, base,) = provider.getAprPairProjected();
+        assertEq(target, 0);
+        assertEq(base, 0);
+    }
+
+    function testMarketUsesConservativeRedemptionPrice() public view {
+        assertTrue(accounting.useConservativeRedemptionPrice());
+        assertTrue(junior.useConservativeRedemptionPrice());
+        assertTrue(senior.useConservativeRedemptionPrice());
+    }
+
+    /// baseAPR drives the DYS projection: the PPS rises between K3 settlements while the
+    /// K3 NAV is flat, so a mid-epoch deposit gets fewer shares. baseAPRProjected is UI-only.
+    function testBaseAprRaisesPriceForMidEpochDeposits() public {
+        junior.deposit(100e6, address(this));
+        senior.deposit(100e6, address(this));
+        _setBaseAprs(0.1e12, 0.2e12);
+
+        uint256 juniorSharesBefore = junior.previewDeposit(10e6);
+        uint256 seniorSharesBefore = senior.previewDeposit(10e6);
+        vm.warp(block.timestamp + 30 days);
+
+        assertEq(strategy.totalAssets(), 200e6, "K3 NAV unchanged mid-epoch");
+        assertGt(junior.totalAssets(), 100e6, "Junior projected NAV grows");
+        assertGt(senior.totalAssets(), 100e6, "Senior projected NAV grows");
+        assertLt(junior.previewDeposit(10e6), juniorSharesBefore, "Junior deposit pays projected price");
+        assertLt(senior.previewDeposit(10e6), seniorSharesBefore, "Senior deposit pays projected price");
+
+        // Projection follows the conservative baseAPR: the total projected gain is
+        // 200e6 * 10% * 30/365 (no performance fee in this setup).
+        uint256 tvl = 200e6;
+        uint256 expectedGain = tvl * 30 days * 0.1e12 / (365 days * 1e12);
+        assertApproxEqAbs(junior.totalAssets() + senior.totalAssets(), 200e6 + expectedGain, 2);
+    }
+
+    /// Redemptions pay the unprojected price; the unpaid Senior projection goes back to Juniors.
+    function testConservativeRedemptionPaysUnprojectedPrice() public {
+        junior.deposit(100e6, address(this));
+        senior.deposit(100e6, address(this));
+        _settle(0);
+        _setBaseAprs(0.1e12, 0.2e12);
+        vm.warp(block.timestamp + 30 days);
+
+        uint256 half = senior.balanceOf(address(this)) / 2;
+        uint256 projectedValue = senior.convertToAssets(half);
+        uint256 redeemValue = senior.previewRedeem(half);
+        assertGt(projectedValue, redeemValue + 1, "projection excluded from exits");
+        assertApproxEqAbs(redeemValue, 50e6, 2, "Senior exits at unprojected NAV");
+        assertApproxEqAbs(cdo.totalAssetsUnprojected(address(junior)), 100e6, 2);
+
+        uint256 juniorProjectedBefore = junior.totalAssets();
+        senior.redeem(half, alice, address(this));
+        (, IUnstakeHandler handler) = unstake.activeRequests(address(vault), alice, 0);
+        assertApproxEqAbs(vault.convertToAssets(K3CooldownRequestImpl(address(handler)).pendingShares()), redeemValue, 2);
+        // Juniors keep their NAV and receive the exiting Senior's unpaid projection.
+        assertGe(junior.totalAssets(), juniorProjectedBefore);
+    }
+
+    function _setBaseAprs(int64 baseApr, int64 baseAprProjected) internal {
+        provider.setBaseAPR(baseApr);
+        provider.setBaseAPRProjected(baseAprProjected);
+        accounting.onAprChanged();
     }
 
     function _finalizeDeposits() internal {
@@ -547,7 +612,7 @@ contract K3StrategyTest is Test {
     function _tranche(string memory name) internal returns (Tranche) {
         return Tranche(
             _proxy(
-                address(new Tranche(false)),
+                address(new Tranche(true)),
                 abi.encodeCall(
                     Tranche.initialize, (address(this), address(acm), name, name, asset, cdo)
                 )

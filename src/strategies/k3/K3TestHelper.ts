@@ -8,9 +8,15 @@ import { type $hh } from 'test/tranches/utils/$hh';
 import { $erc20 } from '@test/tranches/utils/$erc20';
 import { K3DeploymentsBase } from '@s/deployments/K3DeploymentsBase';
 import { MockK3Vault } from '@0xc/hardhat/MockK3Vault/MockK3Vault';
+import { K3AprPairProvider } from '@0xc/hardhat/K3AprPairProvider/K3AprPairProvider';
+import { DYSAccounting } from '@0xc/hardhat/DYSAccounting/DYSAccounting';
 
 // StrategyBasicSuite gives the test account 1000 tokens of every strategy input token.
 const SUITE_TOKEN_BALANCE = 1000;
+
+// Keeper-set APRs used in the test (the provider deploys with both at 0).
+const KEEPER_BASE_APR = 0.05;
+const KEEPER_BASE_APR_PROJECTED = 0.1;
 
 /**
  * The K3 vault (USDe+) is an epoch-based ERC-7540 vault. Deposits and redemptions are requests
@@ -64,6 +70,9 @@ export class K3TestHelper implements ITestHelper {
         const seeder = await this.test.createAccount('k3-seeder');
         const sharesNeeded = $bigint.toWei(SUITE_TOKEN_BALANCE, await vault.decimals());
 
+        await this.ensureConservativeRedemption();
+        // Deploys with both APRs at 0; act as the keeper so the suite runs with DYS projection on.
+        await this.setBaseAprs(KEEPER_BASE_APR, KEEPER_BASE_APR_PROJECTED);
         // Settle an epoch the live operator may have left frozen, so the seed lands in a clean epoch.
         await this.settleFrozenEpoch();
 
@@ -188,6 +197,35 @@ export class K3TestHelper implements ITestHelper {
             address,
             type: 'impersonated'
         } as TEth.IAccount;
+    }
+
+    /** The market must deploy both tranches and DYSAccounting with conservative redemption pricing. */
+    private async ensureConservativeRedemption () {
+        const { jrtVault, srtVault, accounting } = this.test.tranches;
+        $require.True(await jrtVault.useConservativeRedemptionPrice(), `jrt: useConservativeRedemptionPrice is off`);
+        $require.True(await srtVault.useConservativeRedemptionPrice(), `srt: useConservativeRedemptionPrice is off`);
+        $require.True(await (accounting as any as DYSAccounting).useConservativeRedemptionPrice(), `accounting: useConservativeRedemptionPrice is off`);
+    }
+
+    /**
+     * Keeper flow: set the conservative and the UI base APR, then apply it with onAprChanged.
+     * With baseAPR > 0 the deposits below enter at the projected price and the redemptions
+     * are checked against the conservative (unprojected) previewRedeem.
+     */
+    private async setBaseAprs (baseApr: number, baseAprProjected: number) {
+        const { accounting, feed } = this.test.tranches;
+        const owner = this.test.factory.owner;
+        const provider = new K3AprPairProvider(await feed.provider(), this.test.client);
+        await this.test.factory.ensureRole('UPDATER_FEED_ROLE', owner.address);
+        await provider.$receipt().setBaseAPR(owner, Math.round(baseApr * 1e12));
+        await provider.$receipt().setBaseAPRProjected(owner, Math.round(baseAprProjected * 1e12));
+        await accounting.$receipt().onAprChanged(owner);
+
+        // int64 values are typed as number in the binding; compare as bigint.
+        const accountingPair = await provider.getAprPair();
+        const uiPair = await provider.getAprPairProjected();
+        $require.eq(BigInt(accountingPair.aprBase), BigInt(Math.round(baseApr * 1e12)), `getAprPair must return baseAPR`);
+        $require.eq(BigInt(uiPair.aprBase), BigInt(Math.round(baseAprProjected * 1e12)), `getAprPairProjected must return baseAPRProjected`);
     }
 
     private vault (address: TEth.Address) {
