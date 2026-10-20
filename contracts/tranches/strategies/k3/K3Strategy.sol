@@ -88,7 +88,8 @@ contract K3Strategy is ERC4626Strategy {
         SafeERC20.forceApprove(IERC20(baseAsset), address(vault), assets);
 
         uint256 requestId = vault.requestDeposit(assets, address(this), address(this));
-        pendingAssets += assets;
+        received = assets;
+        pendingAssets += received;
         emit DepositRequested(requestId, received);
     }
 
