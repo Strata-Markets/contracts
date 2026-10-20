@@ -81,6 +81,12 @@ contract K3Strategy is ERC4626Strategy {
     }
 
 
+    /// @dev Reserve withdrawals must claim settled deposit epochs first.
+    function reduceReserve(address token, uint256 tokenAmount, address receiver) public override onlyCDO {
+        finalizeDeposits();
+        super.reduceReserve(token, tokenAmount, receiver);
+    }
+
     /// @dev Requests a deposit using assets already transferred to this strategy.
     ///      Count the assets actually credited by the vault.
     function requestDepositToken(uint256 assets) internal returns (uint256 received) {
