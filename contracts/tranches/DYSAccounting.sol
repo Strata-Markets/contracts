@@ -592,6 +592,17 @@ contract DYSAccounting is IAccounting, CDOComponent {
         uint256 srtAssetsOut
     ) external onlyCDO {
         _accrueAssetTime();
+        // Conservative exits forfeit benchmark entitlement even when no projection is funded.
+        // Use the pre-exit redemption NAV before valuation splits or incoming deposits change it.
+        if (useConservativeRedemptionPrice && useBenchmarkProjection && srtAssetsOut > 0 && srtPnLBenchmark > 0) {
+            uint256 projection = Math.min(srtPnLProjected, srtBaseNav);
+            uint256 seniorNav = srtBaseNav - projection;
+            if (valuationPrice < 1e18) {
+                (, seniorNav) = calcEffectiveNav(jrtBaseNav + projection, seniorNav);
+            }
+            uint256 forfeitedBenchmark = Math.mulDiv(srtAssetsOut, srtPnLBenchmark, seniorNav);
+            srtPnLBenchmark -= Math.min(forfeitedBenchmark, srtPnLBenchmark);
+        }
         srtFundNav += _trackSrtFundNavIn(srtAssetsIn);
 
 
