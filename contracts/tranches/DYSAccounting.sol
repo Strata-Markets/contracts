@@ -903,6 +903,16 @@ contract DYSAccounting is IAccounting, CDOComponent {
             reserveNavT0
         );
 
+        // Include benchmark accrual since the last update, even when this call reconciles.
+        // Use projected Senior NAV before unwinding it, matching ordinary projection updates.
+        uint256 srtPnLBenchmarkT1 = srtPnLBenchmark;
+        if (useBenchmarkProjection) {
+            int256 benchmarkGain = calculateGain(srtNavT0, getBenchmarkIndexT1(), benchmarkIndex);
+            if (benchmarkGain > 0) {
+                srtPnLBenchmarkT1 += uint256(benchmarkGain);
+            }
+        }
+
         // srtNavT0 includes srtPnLProjected added during the epoch
         // unwind it and rollback to real T0 assets for SRT and JRT
         // Guard: large Senior withdrawals during the epoch can make srtNavT0 < srtPnLProjected
@@ -967,8 +977,8 @@ contract DYSAccounting is IAccounting, CDOComponent {
 
         // Benchmark mode: Use max(realized PnL, benchmark gain)
         // Note: Benchmark APR changes during the epoch, so we separately track the benchmark gain during the projection
-        if (useBenchmarkProjection && srtPnLRealized < int256(srtPnLBenchmark)) {
-            srtPnLRealized = int256(srtPnLBenchmark);
+        if (useBenchmarkProjection && srtPnLRealized < int256(srtPnLBenchmarkT1)) {
+            srtPnLRealized = int256(srtPnLBenchmarkT1);
         }
 
         uint256 floorRate_ = floorRate;
