@@ -8,9 +8,15 @@ import {IAccessControlManager} from "../../contracts/governance/interfaces/IAcce
 import {AprPairFeed} from "../../contracts/tranches/oracles/AprPairFeed.sol";
 import {IAprPairFeed} from "../../contracts/tranches/interfaces/IAprPairFeed.sol";
 import {K3AprPairProvider} from "../../contracts/tranches/strategies/k3/K3AprPairProvider.sol";
+import {IsUSDe} from "../../contracts/tranches/strategies/ethena/IsUSDe.sol";
 
 contract K3AprPairProviderTest is Test {
     bytes32 constant UPDATER_FEED_ROLE = keccak256("UPDATER_FEED_ROLE");
+
+    int64 constant BONUS_APR = 0.015e12;
+    // 100 tokens vested over eight hours against 1_000_000 assets: 10.95% + 1.5%.
+    int64 constant BENCHMARK_APR = 0.1245e12;
+    IsUSDe sUSDe = IsUSDe(address(0x5DE));
 
     AccessControlManager acm;
     K3AprPairProvider provider;
@@ -24,26 +30,115 @@ contract K3AprPairProviderTest is Test {
         vm.warp(10 days);
         acm = new AccessControlManager(address(this));
         acm.grantRole(UPDATER_FEED_ROLE, keeper);
-        provider = new K3AprPairProvider(IAccessControlManager(address(acm)));
+        vm.mockCall(
+            address(sUSDe), abi.encodeCall(IsUSDe.lastDistributionTimestamp, ()), abi.encode(block.timestamp)
+        );
+        vm.mockCall(
+            address(sUSDe), abi.encodeCall(IsUSDe.getUnvestedAmount, ()), abi.encode(uint256(100e18))
+        );
+        vm.mockCall(
+            address(sUSDe), abi.encodeCall(IsUSDe.totalAssets, ()), abi.encode(uint256(1_000_000e18))
+        );
+        provider = new K3AprPairProvider(IAccessControlManager(address(acm)), sUSDe, BONUS_APR);
     }
 
-    function testInitialAprsAreZero() public view {
+    function testInitialOverridesUseBenchmark() public view {
         assertEq(provider.baseAPR(), 0);
         assertEq(provider.baseAPRProjected(), 0);
-        assertEq(provider.getAPRbase(), 0);
+        assertEq(provider.getAPRbase(), BENCHMARK_APR);
         (int64 target, int64 base, uint64 timestamp) = provider.getAprPair();
-        assertEq(target, 0);
-        assertEq(base, 0);
+        assertEq(target, BENCHMARK_APR);
+        assertEq(base, BENCHMARK_APR);
         assertEq(timestamp, block.timestamp);
         (target, base, timestamp) = provider.getAprPairProjected();
-        assertEq(target, 0);
-        assertEq(base, 0);
+        assertEq(target, BENCHMARK_APR);
+        assertEq(base, BENCHMARK_APR);
         assertEq(timestamp, block.timestamp);
     }
 
     function testConstructorRejectsZeroAcm() public {
         vm.expectRevert("ZeroAddress");
-        new K3AprPairProvider(IAccessControlManager(address(0)));
+        new K3AprPairProvider(IAccessControlManager(address(0)), sUSDe, BONUS_APR);
+    }
+
+    function testConstructorRejectsZeroSusde() public {
+        vm.expectRevert("ZeroAddress");
+        new K3AprPairProvider(IAccessControlManager(address(acm)), IsUSDe(address(0)), BONUS_APR);
+    }
+
+    function testBonusBounds() public {
+        int64 max = provider.APR_MAX();
+        new K3AprPairProvider(IAccessControlManager(address(acm)), sUSDe, 0);
+        K3AprPairProvider maxBonus = new K3AprPairProvider(IAccessControlManager(address(acm)), sUSDe, max);
+        // APR_MAX bounds configuration, not the sum of vesting APR and bonus.
+        assertEq(maxBonus.getAPRbenchmark(), 0.5095e12);
+        vm.expectRevert(abi.encodeWithSelector(K3AprPairProvider.InvalidApr.selector, int64(-1)));
+        new K3AprPairProvider(IAccessControlManager(address(acm)), sUSDe, -1);
+        vm.expectRevert(abi.encodeWithSelector(K3AprPairProvider.InvalidApr.selector, max + 1));
+        new K3AprPairProvider(IAccessControlManager(address(acm)), sUSDe, max + 1);
+    }
+
+    function testResetOverridesRestoresFallbackChain() public {
+        vm.startPrank(keeper);
+        provider.setBaseAPR(0.05e12);
+        // An unset UI override follows the configured accounting APR.
+        (, int64 projected,) = provider.getAprPairProjected();
+        assertEq(projected, 0.05e12);
+        provider.setBaseAPRProjected(0.12e12);
+        provider.setBaseAPR(0);
+        assertEq(provider.getAPRbase(), BENCHMARK_APR);
+        (, int64 base,) = provider.getAprPair();
+        assertEq(base, BENCHMARK_APR);
+        (, projected,) = provider.getAprPairProjected();
+        assertEq(projected, 0.12e12);
+        provider.setBaseAPR(0.05e12);
+        provider.setBaseAPRProjected(0);
+        (, projected,) = provider.getAprPairProjected();
+        assertEq(projected, 0.05e12);
+        provider.setBaseAPR(0);
+        (, projected,) = provider.getAprPairProjected();
+        assertEq(projected, BENCHMARK_APR);
+        vm.stopPrank();
+    }
+
+    function testBenchmarkTracksVestingAndExpiry() public {
+        vm.warp(block.timestamp + 4 hours);
+        vm.mockCall(
+            address(sUSDe), abi.encodeCall(IsUSDe.getUnvestedAmount, ()), abi.encode(uint256(50e18))
+        );
+        assertEq(provider.getAPRbenchmark(), BENCHMARK_APR);
+        vm.warp(block.timestamp + 4 hours);
+        vm.mockCall(
+            address(sUSDe), abi.encodeCall(IsUSDe.getUnvestedAmount, ()), abi.encode(uint256(0))
+        );
+        (int64 target, int64 base,) = provider.getAprPair();
+        assertEq(target, BONUS_APR);
+        assertEq(base, BONUS_APR);
+        vm.warp(block.timestamp + 1 days);
+        assertEq(provider.getAPRbase(), BONUS_APR);
+    }
+
+    function testBaseOverrideDoesNotReadBenchmark() public {
+        vm.prank(keeper);
+        provider.setBaseAPR(0.05e12);
+        vm.mockCallRevert(address(sUSDe), abi.encodeCall(IsUSDe.totalAssets, ()), "Unavailable");
+        assertEq(provider.getAPRbase(), 0.05e12);
+    }
+
+    function testAccountingPairReadsBenchmarkOnce() public {
+        _expectBenchmarkOnce();
+        provider.getAprPair();
+    }
+
+    function testProjectedPairReadsBenchmarkOnce() public {
+        _expectBenchmarkOnce();
+        provider.getAprPairProjected();
+    }
+
+    function _expectBenchmarkOnce() internal {
+        vm.expectCall(address(sUSDe), abi.encodeCall(IsUSDe.lastDistributionTimestamp, ()), uint64(1));
+        vm.expectCall(address(sUSDe), abi.encodeCall(IsUSDe.getUnvestedAmount, ()), uint64(1));
+        vm.expectCall(address(sUSDe), abi.encodeCall(IsUSDe.totalAssets, ()), uint64(1));
     }
 
     function testAccountingAndUiReadSeparateValues() public {
@@ -53,12 +148,12 @@ contract K3AprPairProviderTest is Test {
         vm.stopPrank();
 
         (int64 target, int64 base,) = provider.getAprPair();
-        assertEq(target, 0);
+        assertEq(target, BENCHMARK_APR);
         assertEq(base, 0.05e12);
         assertEq(provider.getAPRbase(), 0.05e12);
 
         (int64 targetProjected, int64 baseProjected,) = provider.getAprPairProjected();
-        assertEq(targetProjected, 0);
+        assertEq(targetProjected, BENCHMARK_APR);
         assertEq(baseProjected, 0.12e12);
     }
 
@@ -131,7 +226,7 @@ contract K3AprPairProviderTest is Test {
         vm.stopPrank();
 
         IAprPairFeed.TRound memory round = feed.latestRoundData();
-        assertEq(round.aprTarget, 0);
+        assertEq(round.aprTarget, BENCHMARK_APR);
         assertEq(round.aprBase, 0.06e12);
         assertEq(round.updatedAt, block.timestamp);
 

@@ -13,7 +13,7 @@ export const K3Tranche = <ICDO> {
     minimumJrtSrtRatioBuffer: 0.08,
     minimumJrtSrtRatio: 0.075,
     riskPremium: {
-        x: 0.125,
+        x: 0.10,
         y: 0.125,
         k: 0.3,
     },
@@ -23,8 +23,8 @@ export const K3Tranche = <ICDO> {
         depositsEnabled: true,
         withdrawalsEnabled: true,
         sharesCooldown: [
-            { covPct: 15, feeBps: 0, lock: '28days' },
-            { covPct: 30, feeBps: 7.5, lock: '14days' },
+            { covPct: 10, feeBps: 0, lock: '14days' },
+            { covPct: 25, feeBps: 7.5, lock: '7days' },
             { covPct: 0, feeBps: 15, lock: 0 },
         ],
     },
@@ -34,9 +34,9 @@ export const K3Tranche = <ICDO> {
         depositsEnabled: true,
         withdrawalsEnabled: true,
         sharesCooldown: [
-            { covPct: 15, feeBps: 0, lock: 0 },
-            { covPct: 30, feeBps: 2.5, lock: 0 },
-            { covPct: 0, feeBps: 5, lock: 0 },
+            { covPct: 10, feeBps: 0, lock: 0 },
+            { covPct: 25, feeBps: 2, lock: 0 },
+            { covPct: 0, feeBps: 4, lock: 0 },
         ],
     },
     accounts: {},
@@ -48,6 +48,7 @@ export const K3Tranche = <ICDO> {
         depositor: 'V4',
         accountingOptions: {
             useNavAtReconciliation: true,
+            useBenchmark: true,
             // Deposits price at the projected NAV, redemptions at the unprojected NAV.
             useConservativeRedemptionPrice: true,
         },

@@ -10,6 +10,7 @@ import { K3DeploymentsBase } from '@s/deployments/K3DeploymentsBase';
 import { MockK3Vault } from '@0xc/hardhat/MockK3Vault/MockK3Vault';
 import { K3AprPairProvider } from '@0xc/hardhat/K3AprPairProvider/K3AprPairProvider';
 import { DYSAccounting } from '@0xc/hardhat/DYSAccounting/DYSAccounting';
+import { CDOLens } from '@0xc/hardhat/CDOLens/CDOLens';
 
 // StrategyBasicSuite gives the test account 1000 tokens of every strategy input token.
 const SUITE_TOKEN_BALANCE = 1000;
@@ -72,7 +73,7 @@ export class K3TestHelper implements ITestHelper {
 
         await this.ensureConservativeRedemption();
         // Deploys with both APRs at 0; act as the keeper so the suite runs with DYS projection on.
-        await this.setBaseAprs(KEEPER_BASE_APR, KEEPER_BASE_APR_PROJECTED);
+        await this.validateBaseAprs();
         // Settle an epoch the live operator may have left frozen, so the seed lands in a clean epoch.
         await this.settleFrozenEpoch();
 
@@ -221,20 +222,17 @@ export class K3TestHelper implements ITestHelper {
      * With baseAPR > 0 the deposits below enter at the projected price and the redemptions
      * are checked against the conservative (unprojected) previewRedeem.
      */
-    private async setBaseAprs (baseApr: number, baseAprProjected: number) {
-        const { accounting, feed } = this.test.tranches;
-        const owner = this.test.factory.owner;
-        const provider = new K3AprPairProvider(await feed.provider(), this.test.client);
-        await this.test.factory.ensureRole('UPDATER_FEED_ROLE', owner.address);
-        await provider.$receipt().setBaseAPR(owner, Math.round(baseApr * 1e12));
-        await provider.$receipt().setBaseAPRProjected(owner, Math.round(baseAprProjected * 1e12));
-        await accounting.$receipt().onAprChanged(owner);
+    private async validateBaseAprs () {
+        const { feed } = this.test.tranches;
 
-        // int64 values are typed as number in the binding; compare as bigint.
-        const accountingPair = await provider.getAprPair();
-        const uiPair = await provider.getAprPairProjected();
-        $require.eq(BigInt(accountingPair.aprBase), BigInt(Math.round(baseApr * 1e12)), `getAprPair must return baseAPR`);
-        $require.eq(BigInt(uiPair.aprBase), BigInt(Math.round(baseAprProjected * 1e12)), `getAprPairProjected must return baseAPRProjected`);
+        const k3RoundData = await feed.latestRoundData();
+        const ethenaRoundData = await feed.$address('0x2bb416614D740E5313aA64A0E3e419B39e800EC2').latestRoundData();
+
+        $require.eq(
+            Number(k3RoundData.aprBase),
+            Number(ethenaRoundData.aprBase) + 0.015e12,
+            `APR must be the sUSDe APR + bonus`
+        );
     }
 
     private vault (address: TEth.Address) {

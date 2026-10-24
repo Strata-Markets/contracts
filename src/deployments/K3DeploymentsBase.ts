@@ -18,6 +18,7 @@ import { K3CooldownRequestImpl } from '@0xc/hardhat/K3CooldownRequestImpl/K3Cool
 import { IK3Vault } from '@0xc/hardhat/IK3Vault/IK3Vault';
 import { MockK3Vault } from '@0xc/hardhat/MockK3Vault/MockK3Vault';
 import { Tranche } from '@0xc/hardhat/Tranche/Tranche';
+import { MockStakedUSDe } from '@0xc/hardhat/MockStakedUSDe/MockStakedUSDe';
 
 type TUnderlyingTokens = {
     k3Vault: IK3Vault
@@ -48,9 +49,14 @@ export class K3DeploymentsBase extends DeploymentsBase<{
 
     async ensureFeedProvider() {
         const acm = await this.ensureACM();
+        const { sUSDe } = await this.ensureUnderlying();
         // Base APRs start at 0; the keeper sets them via setBaseAPR / setBaseAPRProjected.
         let { contract: provider } = await this.ds.ensure(K3AprPairProvider, {
-            arguments: [ acm.address ],
+            arguments: [
+                acm.address,
+                sUSDe.address,
+                0.015e12,
+            ],
         });
         if (this.accounts.safe.worker) {
             await this.ensureRole(
@@ -62,24 +68,38 @@ export class K3DeploymentsBase extends DeploymentsBase<{
     }
 
     @memd.deco.memoize({ perInstance: true })
-    async ensureUnderlying(): Promise<{ base: MockUSDe } & TUnderlyingTokens> {
+    async ensureUnderlying(): Promise<{
+        base: MockUSDe
+        sUSDe: MockStakedUSDe
+    } & TUnderlyingTokens> {
         if (this.ds.client.network === 'hardhat') {
             let base = await this.ds.ensureContract(MockERC20, {
                 arguments: ['USDe', 18],
             });
+            let sUSDe = await this.ds.ensureContract(MockStakedUSDe, {
+                arguments: [
+                    base.address,
+                    this.owner.address,
+                    this.owner.address,
+                ]
+            });
+
             let { contract: k3Vault } = await this.ds.ensureWithProxy(MockK3Vault, {
                 initialize: [base.address, this.owner.address],
             });
             return {
                 base: base as any,
+                sUSDe,
                 k3Vault: new IK3Vault(k3Vault.address, this.ds.client),
             };
         }
 
         let baseAddress = $require.Address(this.platform.Tokens.USDe.address);
         let vaultAddress = $require.Address(this.platform.Tokens.k3USDe.address);
+        let sUSDeAddress = $require.Address(this.platform.Tokens.sUSDe.address);
         return {
             base: new MockUSDe(baseAddress, this.ds.client),
+            sUSDe: new MockStakedUSDe(sUSDeAddress, this.ds.client),
             k3Vault: new IK3Vault(vaultAddress, this.ds.client),
         };
     }
