@@ -595,6 +595,30 @@ contract K3StrategyTest is Test {
         assertEq(junior.totalAssets(), juniorProjectedBefore);
     }
 
+    function testConservativeJuniorExitsPreserveLivePriceAndDepositQuote() public {
+        junior.deposit(100e6, address(this));
+        senior.deposit(100e6, address(this));
+        _settle(0);
+        _setBaseAprs(0.1e12, 0.2e12);
+        vm.warp(block.timestamp + 30 days);
+
+        uint256 quoteBefore = junior.previewDeposit(10e6);
+        uint256 shareUnit = junior.balanceOf(address(this)) / 100;
+        uint256 liveValueBefore = junior.convertToAssets(shareUnit);
+        assertGt(liveValueBefore, junior.previewRedeem(shareUnit), "positive Junior projection");
+        // Repeat exits without advancing time: remaining shares must retain their live value.
+        for (uint256 i; i < 2; ++i) {
+            uint256 shares = junior.balanceOf(address(this)) / 2;
+            uint256 settledValue = junior.previewRedeem(shares);
+            assertApproxEqAbs(junior.redeem(shares, alice, address(this)), settledValue, 1);
+            assertApproxEqAbs(junior.convertToAssets(shareUnit), liveValueBefore, 1, "live price preserved");
+            assertApproxEqAbs(junior.previewDeposit(10e6), quoteBefore, 2e12, "deposit quote preserved");
+            assertApproxEqAbs(junior.previewRedeem(shareUnit), 1e6, 1, "settled price preserved");
+        }
+        asset.mint(address(this), 10e6);
+        assertApproxEqAbs(junior.deposit(10e6, alice), quoteBefore, 2e12, "new depositor receives fair shares");
+    }
+
     /// If baseAPR overestimates K3's realized yield, reconciliation unwinds the projection for both
     /// tranches and splits the realized PnL. Mid-epoch depositors who paid the projected price lose
     /// value, which is why baseAPR has to be conservative.

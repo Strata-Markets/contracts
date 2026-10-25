@@ -592,6 +592,21 @@ contract DYSAccounting is IAccounting, CDOComponent {
         uint256 srtAssetsOut
     ) external onlyCDO {
         _accrueAssetTime();
+        if (useConservativeRedemptionPrice && jrtAssetsOut > 0) {
+            // Use pre-flow redemption NAVs; Junior backing paid on a Senior exit is not a Junior redemption.
+            uint256 jrtSettledNav = jrtBaseNav + srtPnLProjected;
+            uint256 srtSettledNav = Math.saturatingSub(srtBaseNav, srtPnLProjected);
+            uint256 jrtLiveNav = jrtNavProjected;
+            if (valuationPrice < 1e18) {
+                (jrtSettledNav, ) = calcEffectiveNav(jrtSettledNav, srtSettledNav);
+                (jrtLiveNav, ) = calcEffectiveNav(jrtLiveNav, srtBaseNav);
+            }
+            if (jrtLiveNav > jrtSettledNav && jrtSettledNav > 0) {
+                uint256 jrtProjection = jrtLiveNav - jrtSettledNav;
+                uint256 unpaidProjection = Math.mulDiv(jrtAssetsOut, jrtProjection, jrtSettledNav);
+                jrtNavProjected -= Math.min(unpaidProjection, jrtProjection);
+            }
+        }
         // Conservative exits forfeit benchmark entitlement even when no projection is funded.
         // Use the pre-exit redemption NAV before valuation splits or incoming deposits change it.
         if (useConservativeRedemptionPrice && useBenchmarkProjection && srtAssetsOut > 0 && srtPnLBenchmark > 0) {
@@ -667,18 +682,6 @@ contract DYSAccounting is IAccounting, CDOComponent {
                     srtBaseNav
                 );
             }
-        }
-        if (useConservativeRedemptionPrice && jrtAssetsOut > 0 && jrtNavProjected > jrtBaseNav && jrtBaseNav > 0) {
-            uint256 jrtProjection = jrtNavProjected - jrtBaseNav;
-            uint256 unpaidProjection = Math.mulDiv(
-                jrtAssetsOut,
-                jrtProjection,
-                jrtBaseNav
-            );
-
-            unpaidProjection = Math.min(unpaidProjection, jrtProjection);
-            jrtNavProjected -= unpaidProjection;
-            jrtNavProjected = Math.max(jrtNavProjected, jrtBaseNav);
         }
 
         jrtBaseNav = jrtBaseNav + jrtAssetsIn - jrtAssetsOut;
