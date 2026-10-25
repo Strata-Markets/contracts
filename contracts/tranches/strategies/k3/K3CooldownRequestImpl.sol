@@ -14,6 +14,7 @@ contract K3CooldownRequestImpl is IUnstakeHandler, Initializable {
     uint256 public requestedAt;
     uint256 public pendingShares;
     bool public pending;
+    uint256 public latestRequestId;
 
     constructor(IK3Vault vault_) {
         _disableInitializers();
@@ -33,7 +34,7 @@ contract K3CooldownRequestImpl is IUnstakeHandler, Initializable {
         require(msg.sender == handler, "NotAuthorized");
         require(!pending || receiver == receiver_, "ReceiverChanged");
         uint256 shares = vault.balanceOf(address(this));
-        vault.requestRedeem(shares, address(this), address(this));
+        latestRequestId = vault.requestRedeem(shares, address(this), address(this));
         pendingShares += shares;
         receiver = receiver_;
         requestedAt = block.timestamp;
@@ -41,6 +42,12 @@ contract K3CooldownRequestImpl is IUnstakeHandler, Initializable {
         // A future timestamp keeps the request in UnstakeCooldown. This is a retry time,
         // not a settlement promise: finalize reverts until every epoch is claimable.
         return block.timestamp + 1;
+    }
+
+    /// @notice Whether all outstanding K3 redemption requests have settled and can be claimed.
+    function isClaimable() external view returns (bool) {
+        // Epochs settle in order, so readiness of the latest request covers earlier requests too.
+        return pending && vault.claimableRedeemRequest(latestRequestId, address(this)) > 0;
     }
 
     function finalize() external returns (uint256 amount) {

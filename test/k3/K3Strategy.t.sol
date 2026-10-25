@@ -247,9 +247,16 @@ contract K3StrategyTest is Test {
         _settle(0);
         _withdraw(20e6, false);
         (, IUnstakeHandler handler) = unstake.activeRequests(address(vault), alice, 0);
-        _settle(100e6);
+        K3CooldownRequestImpl request = K3CooldownRequestImpl(address(handler));
+        assertFalse(request.isClaimable());
+        vault.closeEpoch();
+        assertFalse(request.isClaimable(), "closed is not settled");
+        asset.transfer(address(vault), asset.balanceOf(address(this)));
+        vault.settleEpoch(2, 100e6);
+        assertTrue(request.isClaimable());
         // Same timestamp makes UnstakeCooldown merge this request into the existing proxy.
         _withdraw(30e6, false);
+        assertFalse(request.isClaimable(), "latest epoch still pending");
         assertEq(K3CooldownRequestImpl(address(handler)).pendingShares(), 50e6);
         vm.warp(block.timestamp + 2);
         vm.expectRevert();
@@ -258,12 +265,16 @@ contract K3StrategyTest is Test {
         assertEq(vault.claimableRedeemRequest(2, address(handler)), 20e6);
         assertEq(K3CooldownRequestImpl(address(handler)).pendingShares(), 50e6);
         _settle(80e6);
+        assertTrue(request.isClaimable(), "all epochs settled");
         assertEq(unstake.finalize(vault, alice), 50e6);
         assertEq(asset.balanceOf(alice), 50e6);
+        assertFalse(request.isClaimable(), "completed request");
         _withdraw(10e6, false);
         (, IUnstakeHandler reused) = unstake.activeRequests(address(vault), alice, 0);
         assertEq(address(reused), address(handler));
+        assertFalse(request.isClaimable(), "reused request pending");
         _settle(50e6);
+        assertTrue(request.isClaimable(), "reused request settled");
         vm.warp(block.timestamp + 2);
         assertEq(unstake.finalize(vault, alice), 10e6);
         assertEq(asset.balanceOf(alice), 60e6);
@@ -367,6 +378,8 @@ contract K3StrategyTest is Test {
         _settle(0);
         _withdraw(1, false);
         _settle(1);
+        (, IUnstakeHandler handler) = unstake.activeRequests(address(vault), alice, 0);
+        assertTrue(K3CooldownRequestImpl(address(handler)).isClaimable(), "zero assets still claimable");
         vm.warp(block.timestamp + 2);
         assertEq(unstake.finalize(vault, alice), 0);
         assertEq(asset.balanceOf(alice), 0);
