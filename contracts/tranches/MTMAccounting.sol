@@ -101,6 +101,10 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
         uint256 indexTimestamp;
         uint256 epochStart;
         uint256 strategyRate;
+        int256 floorBaseline;
+        uint256 floorWindowEnd;
+        uint256 navTargetIndex;
+        uint256 srtTargetIndex;
         uint256 feeWatermarkNav;
         // Underwriter fee and Symbiotic claim at the split boundary.
         uint256 underwriterFeeNav;
@@ -269,7 +273,18 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
         state.srtPnLBenchmark = srtPnLBenchmark;
         if (useBenchmarkProjection) {
             state.benchmarkIndex = benchmarkIndex;
+        }
+        if (useBenchmarkProjection || !useMTMProjection) {
             state.indexTimestamp = indexTimestamp;
+        }
+        if (!useMTMProjection) {
+            // Without MTM projection, these indexes drive NAV and Senior APR projection.
+            state.navTargetIndex = navTargetIndex;
+            state.srtTargetIndex = srtTargetIndex;
+        }
+        if (floorRate > 0) {
+            state.floorBaseline = int256(windowStartSrtNav) + windowNetFlows;
+            state.floorWindowEnd = windowEnd;
         }
         state.feeWatermarkNav = feeWatermarkNav;
         state.underwriterFeeNav = underwriterFeeNav;
@@ -278,6 +293,47 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
             state.epochStart = epochStart;
             state.strategyRate = strategyRate;
         }
+    }
+
+    /// @dev Mirrors the execution checkpoint before previewing the next projection interval.
+    function _resetReconciledState(
+        TNavSplitState memory state,
+        uint256 settledNav,
+        uint256 settledAt,
+        uint256 seniorNav,
+        uint256 feeNav,
+        uint256 claim
+    ) private view {
+        state.srtNavTime = 0;
+        state.navTime = 0;
+        state.navTimeNet = 0;
+        state.srtProjectedPnLTime = 0;
+        state.srtPnLProjected = 0;
+        state.srtPaidProjected = 0;
+        state.srtPnLBenchmark = 0;
+        if (useBenchmarkProjection) {
+            state.benchmarkIndex = getBenchmarkIndexT1(settledAt);
+        }
+        if (!useMTMProjection) {
+            state.navTargetIndex = getNavTargetIndexT1(settledAt);
+            state.srtTargetIndex = getSrtTargetIndexT1(settledAt);
+        }
+        state.indexTimestamp = settledAt;
+        state.lastAccrual = settledAt;
+        state.feeWatermarkNav = Math.max(settledNav, state.feeWatermarkNav);
+        if (useRatesForReconciliation) {
+            state.epochStart = settledAt;
+            uint256 newRate = cdo.strategy().getRate();
+            if (newRate > 0) {
+                state.strategyRate = newRate;
+            }
+        }
+        if (floorRate > 0 && settledAt >= state.floorWindowEnd) {
+            state.floorBaseline = int256(seniorNav);
+            state.floorWindowEnd = settledAt + 1 days;
+        }
+        state.underwriterFeeNav = feeNav;
+        state.insuranceAmount = claim;
     }
 
     function _accruedAssetTimeView(
@@ -391,26 +447,7 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
             );
 
         if (hasMTMAfterReconciliation) {
-            // Reconciliation resets the asset-time and projection fields
-            state.srtNavTime = 0;
-            state.navTime = 0;
-            state.navTimeNet = 0;
-            state.srtProjectedPnLTime = 0;
-            state.srtPnLProjected = 0;
-            state.srtPaidProjected = 0;
-            state.srtPnLBenchmark = 0;
-            if (useBenchmarkProjection) {
-                // Match updateIndex at the reconciliation boundary before previewing the live mark.
-                state.benchmarkIndex = getBenchmarkIndexT1(navT1Time);
-                state.indexTimestamp = navT1Time;
-            }
-            state.lastAccrual = navT1Time;
-            state.feeWatermarkNav = navT1 > state.feeWatermarkNav ? navT1 : state.feeWatermarkNav;
-            if (useRatesForReconciliation) {
-                state.epochStart = navT1Time;
-            }
-            state.underwriterFeeNav = underwriterFeeNavT1;
-            state.insuranceAmount = insuranceAmountT1;
+            _resetReconciledState(state, navT1, navT1Time, srtNavT1, underwriterFeeNavT1, insuranceAmountT1);
             (
                 jrtNavT1Projected,
                 jrtNavT1Real,
@@ -418,13 +455,16 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
                 reserveNavT1,
                 underwriterFeeNavT1,
                 insuranceAmountT1
-            ) = calculateNAVSplitProjectedMTM(
+            ) = calculateNAVSplit(
                     navT1,
                     jrtNavT1Projected,
                     jrtNavT1Projected,
                     srtNavT1,
                     reserveNavT1,
+                    navT1,
+                    navT1Time,
                     navMTM,
+                    navMTMTime,
                     block.timestamp, // Accrue through the execution time, even when the live mark is older.
                     state
                 );
@@ -533,28 +573,7 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
         }
 
         if (hasMTMAfterReconciliation) {
-            // Reconciliation resets the asset-time and projection fields
-            state.srtNavTime = 0;
-            state.navTime = 0;
-            state.navTimeNet = 0;
-            state.srtProjectedPnLTime = 0;
-            state.srtPnLProjected = 0;
-            state.srtPaidProjected = 0;
-            state.srtPnLBenchmark = 0;
-            if (useBenchmarkProjection) {
-                // Match updateIndex at the reconciliation boundary before previewing the live mark.
-                state.benchmarkIndex = getBenchmarkIndexT1(navT1Time);
-                state.indexTimestamp = navT1Time;
-            }
-            state.lastAccrual = navT1Time;
-            state.feeWatermarkNav = navT1 > state.feeWatermarkNav
-                ? navT1
-                : state.feeWatermarkNav;
-            if (useRatesForReconciliation) {
-                state.epochStart = navT1Time;
-            }
-            state.underwriterFeeNav = underwriterFeeNavT1;
-            state.insuranceAmount = insuranceAmountT1;
+            _resetReconciledState(state, navT1, navT1Time, srtNavT1, underwriterFeeNavT1, insuranceAmountT1);
             (
                 jrtNavLive,
                 jrtNavT1Real,
@@ -562,13 +581,16 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
                 reserveNavT1,
                 underwriterFeeNavT1,
                 insuranceAmountT1
-            ) = calculateNAVSplitProjectedMTM(
+            ) = calculateNAVSplit(
                     navT1,
                     jrtNavLive,
                     jrtNavLive,
                     srtNavT1,
                     reserveNavT1,
+                    navT1,
+                    navT1Time,
                     navMTM,
+                    navMTMTime,
                     block.timestamp, // Accrue through the execution time, even when the live mark is older.
                     state
                 );
@@ -1165,7 +1187,8 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
             jrtNavT0Real,
             srtNavT0,
             reserveNavT0,
-            timestamp
+            timestamp,
+            state
         );
         return (
             jrtNavT1Projected,
@@ -1254,7 +1277,8 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
         uint256 jrtNavT0Real,
         uint256 srtNavT0,
         uint256 reserveNavT0,
-        uint256 timestamp
+        uint256 timestamp,
+        TNavSplitState memory state
     )
         internal
         view
@@ -1269,10 +1293,10 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
             return (0, 0, 0, 0);
         }
 
-        uint256 navTargetIndexT1 = getNavTargetIndexT1(timestamp);
+        uint256 navTargetIndexT1 = calculateTargetIndex(state.navTargetIndex, state.indexTimestamp, timestamp, aprBase);
         // Gain = Assets * (TargetIndex1 / TargetIndex0 - 1);
         // Calculate gain based on real NAV, not projected
-        int256 gain_dT = calculateGain(navT0, navTargetIndexT1, navTargetIndex);
+        int256 gain_dT = calculateGain(navT0, navTargetIndexT1, state.navTargetIndex);
 
         if (gain_dT < 0) {
             // never happens in projection, jic: cover by Jrt, then Reserve, then Srt
@@ -1305,10 +1329,10 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
         if (reserveBps > 0) {
             // Estimate prior projected gain without a separate tracker; fees and forfeitures can reduce it.
             uint256 navProjectedT0 = navT0 + Math.saturatingSub(jrtNavT0Projected, jrtNavT0Real);
-            if (navProjectedT0 + gain_dTAbs > feeWatermarkNav) {
+            if (navProjectedT0 + gain_dTAbs > state.feeWatermarkNav) {
                 uint256 feeableGain = Math.min(
                     gain_dTAbs,
-                    navProjectedT0 + gain_dTAbs - feeWatermarkNav
+                    navProjectedT0 + gain_dTAbs - state.feeWatermarkNav
                 );
                 uint256 reserve_dT = (feeableGain * reserveBps) / PERCENTAGE_100;
                 gain_dTAbs -= reserve_dT;
@@ -1319,12 +1343,12 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
         jrtNavT1Projected = jrtNavT0Projected + gain_dTAbs;
 
         // Calculate Srt projected gain
-        uint256 srtTargetIndexT1 = getSrtTargetIndexT1(timestamp);
+        uint256 srtTargetIndexT1 = calculateTargetIndex(state.srtTargetIndex, state.indexTimestamp, timestamp, aprSrt);
         // Gain = Assets * (TargetIndex1 / TargetIndex0 - 1);
         int256 srtGainTarget = calculateGain(
             srtNavT0,
             srtTargetIndexT1,
-            srtTargetIndex
+            state.srtTargetIndex
         );
         if (srtGainTarget < 0) {
             uint256 loss = uint256(-srtGainTarget);
@@ -1364,6 +1388,25 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
         reserveNavT1 = reserveNavT0;
 
         return (jrtNavT1Projected, jrtNavT1Real, srtNavT1, reserveNavT1);
+    }
+
+    /// @dev Allocate rate-based PnL using the current pass's rate checkpoint.
+    function _rateBasedSeniorPnL(
+        uint256 seniorNavTime,
+        uint256 seniorFactor,
+        uint256 timestamp,
+        TNavSplitState memory state
+    ) private view returns (int256) {
+        uint256 rateT1 = cdo.strategy().getRate();
+        uint256 epochDt = timestamp > state.epochStart ? timestamp - state.epochStart : 0;
+        if (epochDt == 0) {
+            return 0;
+        }
+        bool isPositive = rateT1 > state.strategyRate;
+        uint256 rateDelta = isPositive ? rateT1 - state.strategyRate : state.strategyRate - rateT1;
+        uint256 navTimeXGrowth = Math.mulDiv(seniorNavTime, rateDelta, state.strategyRate);
+        uint256 pnl = Math.mulDiv(navTimeXGrowth, seniorFactor, 1e18 * epochDt);
+        return isPositive ? int256(pnl) : -int256(pnl);
     }
 
     /// @notice Reconciliation at epoch end - DYS-based PnL allocation with true-up
@@ -1482,24 +1525,9 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
         int256 srtPnLRealized;
         // Without a starting rate, use proportional allocation until reconciliation seeds the checkpoint.
         if (useRatesForReconciliation && state.strategyRate > 0) {
-            // Rate-based formula: senior earns (senior sub-strategy rate growth) * srtNavTime * srtFactor.
-            // Used when the senior sub-strategy has a queryable exchange rate (e.g. IsolatedStrategy);
-            // isolates senior returns regardless of junior sub-strategy performance.
-            uint256 srtRateT1 = cdo.strategy().getRate();
-            uint256 epochDt = timestamp > state.epochStart ? timestamp - state.epochStart : 0;
-            bool isPositive = srtRateT1 > state.strategyRate;
-            uint256 rateDeltaAbs = isPositive
-                ? srtRateT1 - state.strategyRate
-                : state.strategyRate - srtRateT1;
-            if (epochDt > 0) {
-                uint256 srtNavTimeReal = Math.saturatingSub(srtNavTime_, srtProjectedPnLTimeAccrued);
-                uint256 navTimeXGrowth = Math.mulDiv(srtNavTimeReal, rateDeltaAbs, state.strategyRate);
-                uint256 pnlAbs = Math.mulDiv(navTimeXGrowth, srtFactor, 1e18 * epochDt);
-                srtPnLRealized = isPositive
-                    ?  int256(pnlAbs)
-                    : -int256(pnlAbs);
-            }
-            // else: sub-strat had no growth this epoch - senior earns nothing (srtPnLRealized stays 0)
+            srtPnLRealized = _rateBasedSeniorPnL(
+                Math.saturatingSub(srtNavTime_, srtProjectedPnLTimeAccrued), srtFactor, timestamp, state
+            );
         } else {
             // Proportional nav-time formula (single strategy / no rate tracking).
             // srtPnL = totalUnderlyingProfit * srtFactor * srtNavTime / navTime
@@ -1567,7 +1595,7 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
         if (srtPnLRealized < 0 && floorRate_ > 0) {
             // Senior: calculate and apply the rolling 24h Senior NAV floor
             // Note: The floor can only be reached when Senior has a negative return in the current reconciliation
-            uint256 srtNavFloor = _computeSrtNavFloor(floorRate_, timestamp);
+            uint256 srtNavFloor = _computeSrtNavFloor(floorRate_, timestamp, state);
             if (srtNavFloor > 0 && srtNavT1 < srtNavFloor) {
                 uint256 floorDelta = srtNavFloor - srtNavT1;
                 srtNavT1 += floorDelta;
@@ -1634,19 +1662,16 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
     }
 
     /// @notice Computes the Senior NAV floor based on the rolling 24h window
-    /// @dev Returns 0 if floor is disabled or not yet initialized
-    function _computeSrtNavFloor(uint256 floorRate_, uint256 timestamp) internal view returns (uint256) {
-        if (floorRate_ == 0) {
-            return 0;
-        }
-        int256 baseline = int256(windowStartSrtNav) + windowNetFlows;
+    /// @dev Called only with an enabled floor; returns 0 if the baseline is not initialized.
+    function _computeSrtNavFloor(uint256 floorRate_, uint256 timestamp, TNavSplitState memory state) internal pure returns (uint256) {
+        int256 baseline = state.floorBaseline;
         if (baseline <= 0) {
             return 0;
         }
 
-        if (timestamp > windowEnd) {
+        if (timestamp > state.floorWindowEnd) {
             // Window has expired - extend allowed loss for inactivity
-            uint256 dT = timestamp - windowEnd;
+            uint256 dT = timestamp - state.floorWindowEnd;
             floorRate_ = floorRate_ * (1 days + dT) / 1 days;
         }
 
