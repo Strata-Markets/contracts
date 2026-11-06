@@ -94,14 +94,21 @@ function totalAssetsSnapshot(
 );
 ```
 
-The default strategy implementation SHOULD derive:
+The default strategy implementation derives:
 
 ```text
 navMTM     = totalAssets()
 navMTMTimestamp = block.timestamp
 navT1      = totalAssets(latestNav, timestamp)
+if (timestamp >= navMTMTimestamp) {
+    navT1 = navMTM
+}
 navT1Timestamp  = navMTM != navT1 ? timestamp : navMTMTimestamp
 ```
+
+When the supplied accounting anchor is at or after the current block timestamp, both observations use fresh NAV. This makes same-block gains and losses reconcilable rather than hiding them behind the previous settled value.
+
+This default is for strategies that return either the supplied accounting NAV or fresh NAV. A strategy with independently finalized epochs MUST override it to report the actual settled observation time; it must not assign the old accounting anchor to a newly finalized historical NAV.
 
 The strategy is responsible for notifying accounting about both:
 
@@ -208,7 +215,13 @@ On `updateAccounting()`, `MTMAccounting` MUST read:
 (navT1, navT1Timestamp, navMTM, navMTMTimestamp) = cdo.totalStrategyAssetsSnapshot(nav, navAnchor)
 ```
 
-Where `navAnchor` MUST be `lastReconciliation`.
+The anchor follows the configured accounting mode:
+
+```text
+navAnchor = useNavAtReconciliation ? lastReconciliation : navTimestamp
+```
+
+`useMTMProjection` requires `useNavAtReconciliation`, so MTM projection markets always use `lastReconciliation`. APR-projection markets may use either supported anchor mode.
 
 The accounting path is:
 
@@ -217,10 +230,16 @@ The accounting path is:
    ```text
    isReconciliation = navT1 != navT0
    ```
-3. If reconciliation occurs and `navMTMTimestamp > navT1Timestamp`, accrue and reconcile at `navT1Timestamp`.
-4. If no reconciliation occurs and `useMTMProjection` is enabled, project using `navMTM`.
-5. If no reconciliation occurs and `useMTMProjection` is disabled, fall back to APR-indexed DYS projection.
-6. If reconciliation occurred and a newer MTM snapshot exists after `navT1Timestamp`, apply the MTM projection as a second step after the settled reconciliation state.
+3. Select the accounting timestamp:
+   ```text
+   hasMTMAfterReconciliation = isReconciliation && navMTMTimestamp > navT1Timestamp
+   timestamp = hasMTMAfterReconciliation ? navT1Timestamp : block.timestamp
+   ```
+   Snapshot validation MUST check this effective timestamp against `lastAccrual`. A newer snapshot timestamp alone does not trigger reconciliation when settled NAV is unchanged.
+4. If reconciliation occurs, accrue and reconcile at the selected timestamp. Otherwise, apply the configured projection: MTM allocation using `navMTM` when `useMTMProjection` is enabled, or APR-indexed DYS projection when it is disabled.
+5. If `hasMTMAfterReconciliation`, run a second pass from the newly reconciled state through `block.timestamp`. The second pass uses the same mode dispatch: MTM projection when enabled, otherwise APR projection. `navMTMTimestamp` identifies the live observation; it does not replace `block.timestamp` as the second pass's accrual endpoint.
+
+Live NAV previews that simulate both passes MUST carry the first pass's resulting balances and refreshed checkpoints into the second pass, including asset-time resets, projection and benchmark state, applicable target indexes, rate checkpoints, fee state and floor state. They must not reuse the pre-reconciliation checkpoints.
 
 Reconciliation MUST update stored settled state:
 
@@ -338,8 +357,15 @@ The live-pricing scenarios are reproduced in `test/PoC/Cyfrin/MTMSeniorExitRecov
 
 Implementations MUST preserve the following:
 
-- Settled tranche NAV plus reserve NAV MUST sum to stored settled `nav`.
-- Live tranche NAV plus reserve NAV SHOULD represent the latest MTM-projected system NAV.
+- At reconciliation, the split MUST conserve strategy assets and external insurance claims:
+
+  ```text
+  jrtNavT1Real + srtNavT1 + reserveNavT1 + underwriterFeeNavT1
+      = navT1 + insuranceAmountT1
+  ```
+
+  Insurance claims back Senior outside the strategy; accrued underwriter fees are a separate liability bucket. Neither may be omitted from this identity.
+- Live NAV views MUST apply the configured projection rules. The reconciliation identity above MUST NOT be applied directly to projected or conservative redemption NAVs: projection can include expected fee deductions and capped allocations without booking the corresponding reserve, fee or insurance changes.
 - Pure MTM updates MUST NOT advance settled NAV.
 - Multiple MTM updates in one epoch MUST NOT double count Senior projection.
 - Temporary MTM losses or gains MAY recover before reconciliation without changing settled NAV.

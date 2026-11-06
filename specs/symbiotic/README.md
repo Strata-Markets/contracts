@@ -155,8 +155,20 @@ Inside the NAV split, when a loss exceeds Junior + reserve:
    `NavBelowMinimum` check still rejects a loss that reaches protected Junior dust.
 2. The identity `navT1 + insuranceAmount == jrt + srt + reserve + underwriter fee` holds on every path and
    guards the split  -  a threading bug reverts with `InvalidNavSplit`.
-3. A later **recovery gain first unwinds** the outstanding claim (self-healing) before any gain is
-   distributed to tranches, reserve, or underwriter fee.
+3. A later **realized recovery gain first unwinds the realized-loss portion** of the outstanding
+   claim, before the remaining gain is distributed to tranches, reserve, or underwriter fees:
+
+   ```text
+   realizedClaim = max(0, insuranceAmount - srtInsuranceFundNav)
+   unwind = min(realizedGain, realizedClaim)
+   insuranceAmount -= unwind
+   distributableGain = realizedGain - unwind
+   ```
+
+   Valuation credit (`srtInsuranceFundNav`) is excluded from this gain-unwind. It is resized
+   separately by `_resyncInsuranceFundNav` according to Senior's remaining valuation shortfall,
+   including changes in valuation price and available Junior backing. Reducing a claim does not
+   itself move tokens out of the insurance vault; unneeded funded coverage becomes surplus.
 4. The claim settles **at redemption**, not by injecting into the strategy. The slashed collateral
    is swapped into a liquid coverage token and parked in the `InsuranceVault`: on a loss the
    underlying is usually the impaired asset, so buying back into it would expose Senior to a further

@@ -2,7 +2,7 @@
 
 ## Overview
 
-This SIP defines the mechanism for reconciling Senior (SRT) NAV at epoch boundaries under Discrete Accounting.
+This SIP defines the mechanism for reconciling Senior (SRT) NAV at epoch boundaries in DYSAccounting. MTMAccounting extends this model with signed projection, as described in SIP-10.
 
 During the epoch:
 
@@ -26,10 +26,11 @@ This ensures:
 - **jrtNav**: Junior real NAV after continuous transfers to Senior
 - **jrtNavProjected**: Junior NAV used for projection
 - **srtPnLProjected**: Accumulated projected Senior PnL during the epoch
-- **srtNavTime / jrtNavTime**: Time-weighted NAV (asset-time) - includes the Projected Assets, Projected PnL
-- **srtProjectedPnLTime**: Time-weighted Senior PnL Projection to calculate later the `srtNavTimeNet`
-- **navTime**: Total system asset-time (incl. projection)
-- **navTimeNet**: Total system asset-time (excl. projection)
+- **srtPaidProjected**: Net projected Senior gain already paid on exits; treated as zero under conservative pricing
+- **srtNavTime**: Senior asset-time excluding insurance claims backed outside the strategy, before subtracting live projection asset-time
+- **srtProjectedPnLTime**: Asset-time of positive live Senior projection (`max(0, srtPnLProjected - srtPaidProjected)`)
+- **navTime**: Asset-time of Senior NAV, projected Junior NAV and reserve NAV
+- **navTimeNet**: Asset-time of stored strategy NAV, excluding external insurance claims and projected NAV
 
 ## Senior NAV During the Epoch
 
@@ -54,20 +55,23 @@ To correctly compute the true-up, the system MUST track time-weighted NAV.
 
 ### Accrual Rule
 
-On every deposit, redemption, and before reconciliation:
+Accrue using the pre-change balances before flows and accounting changes. The following DYS pseudocode uses `srtNav` for stored `srtBaseNav` and `nav` for stored strategy NAV:
 
 ```solidity
 function _accrueAssetTime() internal {
     uint256 dt = block.timestamp - lastAccrual;
-    if (dt == 0) return;
+    if (dt == 0) {
+        return;
+    }
 
-    uint256 srAssets = srtNav;
-    uint256 jrAssets = jrtNavProjected;
-    uint256 systemAssets = srAssets + jrAssets + reserveNav;
+    uint256 strategyBackedSenior = Math.saturatingSub(srtNav, insuranceAmount);
+    uint256 liveProjection = Math.saturatingSub(srtPnLProjected, srtPaidProjected);
+    uint256 systemAssets = srtNav + jrtNavProjected + reserveNav;
 
-    srtNavTime += srAssets * dt;
-    jrtNavTime += jrAssets * dt;
-    navTime    += systemAssets * dt;
+    srtNavTime += strategyBackedSenior * dt;
+    srtProjectedPnLTime += liveProjection * dt;
+    navTime += systemAssets * dt;
+    navTimeNet += nav * dt;
 
     lastAccrual = block.timestamp;
 }
@@ -75,8 +79,17 @@ function _accrueAssetTime() internal {
 
 Critical:
 
-- MUST be called **before any state change**
-- MUST use the same NAV definition as accounting (`srtNav`)
+- Accrue the elapsed interval before changing the balances or claims used to weight it.
+- Insurance claims do not earn a share of strategy PnL merely because they are included in Senior NAV.
+- There is no separate `jrtNavTime` tracker; Junior receives the residual allocation.
+
+In MTM, negative live projection is restored when accruing Senior asset-time:
+
+```
+strategyBackedSenior = max(0, srtNav + max(0, srtPaidProjected - srtPnLProjected) - insuranceAmount)
+```
+
+Only positive live projection contributes to `srtProjectedPnLTime`. This keeps temporary MTM losses from reducing settled Senior exposure.
 
 ## True-Up (Reconciliation)
 
@@ -87,18 +100,38 @@ At epoch end:
 
 ### Senior Allocation
 
+For proportional reconciliation, using fractional `RiskPremium` and the accrued trackers:
+
 ```
-srtFactor = (1 - RiskPremium)
-srtPnL = PnL * srtFactor * srtNavTime / navTime
+seniorTime = navTime > 0 ? srtNavTime : max(0, seniorNavAfterProjectionUnwind - insuranceAmount)
+grossTime = navTime > 0 ? navTime : navT0
+seniorTimeNet = max(0, seniorTime - srtProjectedPnLTime)
+totalTimeNet = navTimeNet > 0 ? navTimeNet : navT0
+srtFactor = 1 - RiskPremium
+
+srtPnL = grossTime == 0 || totalTimeNet == 0
+    ? 0
+    : allocationPnL * srtFactor * seniorTimeNet / totalTimeNet
 ```
+
+`allocationPnL` is strategy PnL after repayment of realized-loss insurance claims but before the new reserve performance fee. In code it is `pnl + reserveIncrease`, because `pnl` has already had that fee deducted. The proportional calculation rounds toward zero for both gains and losses.
+
+The instantaneous NAV fallback covers reconciliation without accumulated asset-time, including same-block flows. A zero denominator produces zero Senior allocation, including an insured wipeout with no strategy asset-time.
+
+This is the initial allocation, not final Senior PnL. Valuation scaling of positive realized gain, benchmark entitlement, paid-projection treatment, the Senior floor, underwriter fees and the loss waterfall are applied afterwards. Rate-based reconciliation uses its separate formula when a nonzero starting rate is available; otherwise it falls back to this proportional calculation.
 
 ### Senior Floor
 
+For an enabled floor, using fractional rates:
+
 ```
-avgSrAssets = srtNavTime / T
-srtFloorPnL = (-10 bps) * avgSrAssets
-srtPnL = max(srtPnL, srtFloorPnL)
+baseline = max(0, windowStartSrtNav + windowNetFlows)
+effectiveRate = floorRate * (24 hours + max(0, timestamp - windowEnd)) / 24 hours
+srtNavFloor = baseline * max(0, 1 - effectiveRate)
+srtNavTarget = max(srtNav + realizedPnL, srtNavFloor)
 ```
+
+Here `srtNav` is the Senior NAV after unwinding projection. A zero `floorRate` disables the floor. The target is applied before the loss waterfall; actual protection depends on available backing. See [Daily Loss Floor](#daily-loss-floor-senior-tranche) below for flow adjustments and window rollover.
 
 ### Junior Allocation
 
@@ -135,8 +168,9 @@ Explanation:
 
 ```solidity
 srtNavTime = 0;
-jrtNavTime = 0;
+srtProjectedPnLTime = 0;
 navTime = 0;
+navTimeNet = 0;
 srtPnLProjected = 0;
 
 lastAccrual = block.timestamp;
@@ -144,17 +178,17 @@ lastAccrual = block.timestamp;
 
 ### Summary
 
-Senior PnL is computed as:
+The initial proportional Senior allocation is:
 
 ```
-srtPnL = PnL * (1 - RiskPremium) * (srtNavTime / navTime)
+srtPnL = allocationPnL * (1 - RiskPremium) * seniorTimeNet / totalTimeNet
 ```
 
-This formulation:
+Subject to the zero-denominator guard and fallback described above, this formulation:
 
 - avoids explicit APR conversion
 - is consistent with DYS-based accounting
-- correctly reflects time-weighted exposure
+- weights strategy-backed, unprojected Senior exposure
 
 # Daily Loss Floor (Senior Tranche)
 

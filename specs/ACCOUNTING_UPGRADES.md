@@ -76,6 +76,21 @@ The entry-value protection fix changes `srtFundNav` from a token allowance to th
 
 ## DYS and MTM signed projection storage
 
-Both accountings store `srtPnLProjected` and `srtBoughtProjected` as `int256`. The layout comparison confirms all 58 storage entries match by name, slot, offset, type and width.
+Both accountings inherit the shared `AccountingStorage`. `srtPnLProjected` remains `int256`; purchased projection is stored as:
 
-DYS continues to require nonnegative projection and purchased projection; signed storage does not enable MTM loss-projection behavior in DYS. Do not switch from MTM to DYS while either tracker is negative. Matching layouts alone does not establish that an open epoch can be transferred safely: reconcile and validate the complete accounting state and implementation settings before switching variants.
+```solidity
+struct BoughtProjection {
+    int128 net;
+    uint128 losses;
+}
+
+BoughtProjection public srtBoughtProjection;
+```
+
+Both fields occupy one storage slot. `net` records signed net purchases; `losses` records unmatched purchased losses. Unmatched purchased gains equal `int256(net) + int256(uint256(losses))`. The public getter returns both fields.
+
+DYS continues to require nonnegative `srtPnLProjected` and `srtBoughtProjection.net`, and does not use purchased losses. Signed storage does not enable MTM loss-projection behavior in DYS. Before switching from MTM to DYS, ensure both signed values are nonnegative and `srtBoughtProjection.losses == 0`.
+
+The packed representation is not interchangeable with the former `int256 srtBoughtProjected` slot. If upgrading from that representation, clear the tracker through reconciliation or explicitly migrate it; do not reinterpret an outstanding signed value as the packed struct. Validate the complete source and destination storage layouts for the exact implementations being upgraded.
+
+Matching layouts alone does not establish that an open epoch can be transferred safely: reconcile and validate the complete accounting state and implementation settings before switching variants.

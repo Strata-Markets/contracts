@@ -129,10 +129,16 @@ function refreshValuation() external onlyKeeper {
 * Optional freshness checks
 
 ### 10.3 Tranche Grace Period
-Whenever the Oracle reports a valuation loss, the accounting should pause all deposits and redemptions for a configurable grace period (from 0 to 24 hours) in order to:
-* prevent MEV and other manipulations
-* allow additional off-chain checks
-* max 24 hours to potentially cover the common oracle heartbeats
+When the valuation price transitions from par to below par, accounting records `valuationEnteredAt`. Deposits and redemptions are blocked by accounting limits while both conditions hold:
+
+```text
+valuationPrice < 1e18
+block.timestamp < valuationEnteredAt + valuationGracePeriod
+```
+
+The configurable grace period (0 to 24 hours) provides time for off-chain checks and helps mitigate manipulation around the valuation update. A zero duration disables this temporary restriction. Further below-par price updates do not restart the period. A full re-peg removes the accounting grace restriction; a subsequent depeg starts a new period.
+
+Separately, entering a valuation loss disables Junior withdrawals and Senior deposits through the CDO's action switches. Neither grace-period expiry nor a re-peg automatically re-enables those actions; an authorized operator must explicitly reopen them. Other pauses and execution limits remain applicable.
 
 ### 10.4 Granular Deposit and Redemption Limits
 The protocol may optionally enforce granular limitations on deposits and redemptions. The keeper or pauser role may restrict specific deposit or redemption tokens and/or limit the maximum allowed amounts per token. This mechanism is independent from the valuation loss state and may be enabled during normal operation or during valuation adjustment periods. The feature is intended to mitigate operational risks, underlying protocol constraints, liquidity limitations, abnormal market conditions, or temporary integration issues without requiring a full protocol pause.
