@@ -122,16 +122,19 @@ This is the initial allocation, not final Senior PnL. Valuation scaling of posit
 
 ### Senior Floor
 
-For an enabled floor, using fractional rates:
+Using fractional rates, apply the floor only when enabled and the adjusted Senior PnL is negative:
 
 ```
-baseline = max(0, windowStartSrtNav + windowNetFlows)
-effectiveRate = floorRate * (24 hours + max(0, timestamp - windowEnd)) / 24 hours
-srtNavFloor = baseline * max(0, 1 - effectiveRate)
-srtNavTarget = max(srtNav + realizedPnL, srtNavFloor)
+srtNavTarget = srtNav + realizedPnL
+if (floorRate > 0 && realizedPnL < 0) {
+    baseline = max(0, windowStartSrtNav + windowNetFlows)
+    effectiveRate = floorRate * (24 hours + max(0, timestamp - windowEnd)) / 24 hours
+    srtNavFloor = baseline * max(0, 1 - effectiveRate)
+    srtNavTarget = max(srtNavTarget, srtNavFloor)
+}
 ```
 
-Here `srtNav` is the Senior NAV after unwinding projection. A zero `floorRate` disables the floor. The target is applied before the loss waterfall; actual protection depends on available backing. See [Daily Loss Floor](#daily-loss-floor-senior-tranche) below for flow adjustments and window rollover.
+Here `srtNav` is the Senior NAV after unwinding projection, and `realizedPnL` is Senior's adjusted PnL at the floor step. A zero `floorRate` disables the floor; it does not enforce a zero-loss allowance. The target is applied before the loss waterfall; actual protection depends on available backing. See [Daily Loss Floor](#daily-loss-floor-senior-tranche) below for flow adjustments and window rollover.
 
 ### Junior Allocation
 
@@ -146,23 +149,29 @@ This allows tracking specific sub-strategy performance in multi-strategy setups.
 
 ### NAV Updates
 
-```solidity
-// Junior
+The following DYS pseudocode shows projection unwind and realized allocation. Fee, insurance and loss-waterfall adjustments are handled separately by the full reconciliation.
+
+```text
+// Return the projection previously funded by Junior.
+projUndo = min(srtPnLProjected, srtNav);
+srtNav = srtNav - projUndo;
+jrtNav = jrtNav + projUndo;
+
+// Apply each tranche's realized PnL.
+srtNav = srtNav + srtPnL;
 jrtNav = jrtNav + jrtPnL;
 jrtNavProjected = jrtNav;
-
-// Senior
-srtNav = srtNav - srtPnLProjected + srtPnL;
 srtPnLProjected = 0;
 ```
 
 Explanation:
 
-- during the epoch, `srtNav` includes projected PnL
+- during the epoch, Senior projection increases `srtNav` and reduces Junior real NAV
 - at true-up:
-  - remove projected PnL
-  - add realized PnL
-- Junior absorbs the difference
+  - remove the unwindable projection from Senior and reimburse Junior by the same amount
+  - apply each tranche's realized PnL
+- the unwind is capped by available Senior NAV, matching the implementation after large Senior exits
+- unwinding projection conserves combined tranche NAV; Junior then receives its residual realized PnL
 
 ### Reset After True-Up
 
@@ -232,11 +241,14 @@ For a window-start NAV of 1,000 and a 1% allowance:
 
 ### Accounting during the window
 
-The floor sets the Senior target before the loss waterfall:
+The floor can raise the Senior target before the loss waterfall only when `floorRate > 0` and Senior's adjusted `realizedPnL < 0`:
 
 ```
 srtNavRealized = srtNav + realizedPnL
-srtNavTarget = max(srtNavRealized, srtNavFloor)
+srtNavTarget = srtNavRealized
+if (floorRate > 0 && realizedPnL < 0) {
+    srtNavTarget = max(srtNavRealized, srtNavFloor)
+}
 ```
 
 Actual protection remains subject to the available backing and the accounting contract's loss waterfall.

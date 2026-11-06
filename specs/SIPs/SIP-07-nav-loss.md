@@ -55,21 +55,42 @@ valuationFactor = 1e18 / valuationPrice
 ```
 
 ## 5. NAV Transformation
-This SIP replaces static `srtNav` and `jrtNav` from previous versions with dynamic calculated getters by applying the valuation adjustment.
+`calcEffectiveNav(jrtFact, srtFact)` redistributes available Junior backing to Senior. Inputs and outputs are denominated in base-asset units, not USD. At par it returns the inputs unchanged. Below par, using `price = valuationPrice` and integer divisions rounded down:
 
-Formulation:
 ```plaintext
-extraNeeded = srtBaseAssets * (valuationFactor - 1)
-extraTaken = min(jrtBaseAssets, extraNeeded)
+srtPrincipal = max(0, srtFact - srtInsuranceFundNav)
+selfFundAllowance = min(
+    srtFundNav * 1e18 / price,
+    srtFundedGrossNav * (1e18 - price) / price
+)
+extraNeeded = max(0, srtPrincipal * 1e18 / price - srtFact)
+extraNeeded = max(0, extraNeeded - selfFundAllowance)
+extraTaken = min(max(0, jrtFact - ONE_ASSET), extraNeeded)
 
-srtNav = srtBaseAssets + extraTaken
-jrtNav = jrtBaseAssets - extraTaken
+srtNavEffective = srtFact + extraTaken
+jrtNavEffective = jrtFact - extraTaken
 ```
 
-### Invariant remains
+Existing valuation insurance credit is already included in `srtFact`; it is compensation, not principal requiring another top-up. `srtFundNav` records entry loss in USD scaled to base-asset decimals, and its usable allowance is capped at the current price without erasing the entry basis on partial recovery. Junior's protected `ONE_ASSET` is not available for this transfer.
+
+The selected input NAVs depend on the accounting and pricing mode. This transformation does not itself request insurance or move assets: accounting books any additional insurance coverage separately, and redemptions realize the applicable transfer.
+
+### Conservation
+
+The valuation transformation conserves its input tranche NAV:
+
 ```plaintext
-srtNav + jrtNav + reserveNav == poolAssets
+srtNavEffective + jrtNavEffective == srtFact + jrtFact
 ```
+
+For reconciled balances, including all liability buckets:
+
+```plaintext
+srtNavEffective + jrtNavEffective + reserveNav + underwriterFeeNav
+    == strategyNav + insuranceAmount
+```
+
+Projected and conservative pricing views require their own projection adjustments; this reconciliation identity must not be applied directly to those views.
 
 ## 7. Valuation Adjustment State
 ### Valuation Loss Condition
@@ -107,26 +128,25 @@ srtNavEffective → srtNav
 jrtNavEffective → jrtNav
 ```
 
-No explicit rebalancing required.
+The effective-NAV calculation releases unused Junior backing as the price recovers. The valuation setter also resizes stored insurance credit and resets entry self-funding at full re-peg; recovery is not merely a change to a view formula. It does not automatically transfer surplus insurance-vault tokens.
 
 ## 10. Oracle, Keeper, and Strategy
 ### 10.1 Update Flow
-```solidity
-function refreshValuation() external onlyKeeper {
-    (uint256 price, uint256 updatedAt) = oracle.fetch();
+The authorized valuation keeper calls `StrataCDO.setValuationPrice(price)`, which forwards the update to accounting. The accounting setter:
 
-    require(updatedAt >= valuationUpdatedAt, "stale");
-    require(price > 0 && price <= 1e18, "invalid");
+1. Requires `0.0001e18 <= price && price <= 1e18` and detects entry into a valuation loss.
+2. Checkpoints pending accounting under the old price, deferring valuation coverage resizing and top-up until the new price is applied.
+3. For a below-par price, disables performance fees and reserve accrual from tranche fees.
+4. Resynchronizes entry self-funding and existing valuation insurance credit for the new price. Partial recovery preserves the entry basis; full re-peg clears the entry self-funding trackers.
+5. Stores `valuationPrice` and sets `valuationUpdatedAt = block.timestamp`. It sets `valuationEnteredAt` only on entry into a valuation loss.
+6. Requests coverage for any remaining valuation shortfall and emits `ValuationPriceChanged`.
 
-    valuationPrice = price;
-    valuationUpdatedAt = updatedAt;
-}
-```
+The CDO then applies the action switches described below when a valuation loss is entered. Oracle freshness and observation validation belong to the configured oracle/keeper integration; accounting does not fetch a price feed or accept an oracle observation timestamp in this setter.
 
 ### 10.2 Requirements
-* Monotonic timestamp
-* Valid bounds
-* Optional freshness checks
+* Accounting prices must remain within `0.0001e18` to `1e18`, inclusive.
+* Accounting records the update's block timestamp; it is not the oracle observation timestamp.
+* The oracle/keeper integration must enforce its applicable observation freshness and ordering checks.
 
 ### 10.3 Tranche Grace Period
 When the valuation price transitions from par to below par, accounting records `valuationEnteredAt`. Deposits and redemptions are blocked by accounting limits while both conditions hold:
