@@ -95,6 +95,26 @@ contract TerminalJuniorDustRecoveryTest is Test {
         }
     }
 
+    /// @notice INS-02: reproduce the failing operation, repair atomically, then retry that operation.
+    function test_terminalRepegFailureRequiresOperationalRecovery() public {
+        for (uint256 i = 2; i < 4; ++i) {
+            _deploy(i);
+            vm.expectRevert(abi.encodeWithSignature("Panic(uint256)", 0x11));
+            accounting.setValuationPrice(1e18);
+            assertEq(accounting.jrtBaseNav(), 1e18);
+            assertEq(accounting.srtBaseNav(), 499e18);
+            assertEq(accounting.insuranceAmount(), 500e18);
+            assertEq(this.recoverAtomically(), 1e18);
+            assertEq(address(uint160(uint256(vm.load(address(accounting), IMPLEMENTATION_SLOT)))), original);
+            accounting.setValuationPrice(1e18);
+            accounting.updateAccounting();
+            assertEq(accounting.nav(), 0);
+            assertEq(accounting.jrtBaseNav(), 0);
+            assertEq(accounting.srtBaseNav(), 0);
+            assertEq(accounting.insuranceAmount(), 0);
+        }
+    }
+
     function test_allVariantsOwnerOnlyAndCannotRepeat() public {
         for (uint256 i; i < 4; ++i) {
             _deploy(i);

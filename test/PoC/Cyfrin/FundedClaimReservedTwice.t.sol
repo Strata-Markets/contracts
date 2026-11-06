@@ -153,7 +153,7 @@ abstract contract SymbioticCoverageStackBase is Test {
         )));
 
         accounting = Accounting(address(new ERC1967Proxy(
-            address(new Accounting(18)),
+            _accountingImplementation(),
             abi.encodeWithSelector(
                 Accounting.initialize.selector,
                 owner, address(acm), IStrataCDO(address(cdo)), IAprPairFeed(address(0))
@@ -216,6 +216,10 @@ abstract contract SymbioticCoverageStackBase is Test {
 
     /// @dev Hook for the external sUSDe state before the market is funded
     function _beforeTrancheDeposits() internal virtual {}
+
+    function _accountingImplementation() internal virtual returns (address) {
+        return address(new Accounting(18));
+    }
 
     function _tranche(string memory symbol) internal returns (Tranche) {
         return Tranche(address(new ERC1967Proxy(

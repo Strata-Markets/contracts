@@ -106,7 +106,7 @@ abstract contract RoundTripStackBase is Test {
         cdo.setActionStates(address(srt), true, true);
     }
 
-    function _liveTranche(string memory name) internal returns (Tranche) {
+    function _liveTranche(string memory name) internal virtual returns (Tranche) {
         return Tranche(
             address(
                 new ERC1967Proxy(

@@ -134,7 +134,7 @@ if (floorRate > 0 && realizedPnL < 0) {
 }
 ```
 
-Here `srtNav` is the Senior NAV after unwinding projection, and `realizedPnL` is Senior's adjusted PnL at the floor step. A zero `floorRate` disables the floor; it does not enforce a zero-loss allowance. The target is applied before the loss waterfall; actual protection depends on available backing. See [Daily Loss Floor](#daily-loss-floor-senior-tranche) below for flow adjustments and window rollover.
+Here `srtNav` is the Senior NAV after unwinding projection, and `realizedPnL` is Senior's adjusted PnL at the floor step. A zero `floorRate` disables the daily floor calculation. Separately, when `useBenchmarkProjection` is false and `floorRate` is zero, DYS/MTM replace the initial negative Senior PnL allocation with zero. Senior can still lose assets later through the loss waterfall; this is not unlimited loss protection. See [Daily Loss Floor](#daily-loss-floor-senior-tranche) below for flow adjustments and window rollover.
 
 ### Junior Allocation
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.28;
 
-import {Test, console} from "forge-std/Test.sol";
+import {Test} from "forge-std/Test.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {MTMAccounting} from "../../contracts/tranches/MTMAccounting.sol";
 import {AccessControlManager} from "../../contracts/governance/AccessControlManager.sol";
@@ -21,6 +21,7 @@ contract SaturnBenchmarkMTMTest is Test {
     uint256 rate = 1e18;
     int64 targetApr = 110_000_000_000;
     int64 baseApr = 500_000_000_000;
+    uint256 liveAt;
 
     function latestRoundData() external view returns (IAprPairFeed.TRound memory) {
         return IAprPairFeed.TRound({
@@ -56,7 +57,7 @@ contract SaturnBenchmarkMTMTest is Test {
             observed > anchor ? settled : latest,
             observed > anchor ? observed : anchor,
             live,
-            block.timestamp
+            liveAt == 0 ? block.timestamp : liveAt
         );
     }
 
@@ -193,4 +194,111 @@ contract SaturnBenchmarkMTMTest is Test {
         _checkPreviewAndUpdate(senior, live - senior - 5e18);
         assertEq(a.reserveNav(), 5e18, "5% fee on 100 underlying gain");
     }
+
+    struct Week {
+        uint256 start;
+        uint256 principal;
+        uint256 entitlement;
+        uint256 capital;
+        uint256 apr;
+    }
+
+    function _weeklyCheckpoint(Week memory w, uint256 elapsed, int256 profit) internal {
+        uint256 senior = w.principal + w.entitlement;
+        w.entitlement += senior * (w.apr * elapsed / 365 days) / 1e18;
+        senior = w.principal + w.entitlement;
+        uint256 fee = profit > 0 ? uint256(profit) / 20 : 0;
+        _checkPreviewAndUpdate(senior, live - senior - fee);
+        assertApproxEqAbs(a.srtPnLBenchmark(), w.entitlement, 50_000, "only benchmark entitlement accumulates");
+        assertApproxEqAbs(a.srtPnLProjected(), int256(w.entitlement), 50_000);
+        assertEq(a.lastReconciliation(), w.start, "daily marks do not reconcile weekly strategy");
+        assertEq(a.reserveNav(), 0, "performance fee is not booked before reconciliation");
+        assertEq(a.underwriterFeeNav(), 0, "this fixture configures no underwriter fee");
+    }
+
+    function _weeklyFlows(Week memory w, uint256 day) internal {
+        // CDO accounting hooks with explicit cash amounts; Tranche share pricing is tested separately.
+        if (day == 2) {
+            settled += 100e18;
+            live += 100e18;
+            w.capital += 100e18;
+            a.updateBalanceFlow(100e18, 0, 0, 0);
+        } else if (day == 3) {
+            settled += 200e18;
+            live += 200e18;
+            w.capital += 200e18;
+            w.principal += 200e18;
+            a.updateBalanceFlow(0, 0, 200e18, 0);
+        } else if (day == 4) {
+            assertEq(a.updateBalanceFlow(0, 50e18, 0, 0), 0);
+            settled -= 50e18;
+            live -= 50e18;
+            w.capital -= 50e18;
+        } else if (day == 5) {
+            // Conservative Senior redemption forfeits the exited fraction's unpaid benchmark.
+            uint256 forfeited = w.entitlement * 100e18 / w.principal;
+            w.entitlement -= forfeited;
+            w.principal -= 100e18;
+            assertEq(a.updateBalanceFlow(0, 0, 0, 100e18), 0);
+            settled -= 100e18;
+            live -= 100e18;
+            w.capital -= 100e18;
+        }
+        assertApproxEqAbs(a.srtBaseNav(), w.principal + w.entitlement, 50_000, "flows preserve static-yield attribution");
+        assertEq(a.nav(), w.capital, "cash flows excluded from strategy gain");
+    }
+
+    function _week(int256 finalProfit, bool changeApr) internal {
+        a.setReserveBps(0.05e18);
+        Week memory w = Week(block.timestamp, 1000e18, 0, 2000e18, 0.11e18);
+        int256[6] memory marks = [int256(40e18), -20e18, 80e18, 0, -30e18, 120e18];
+        for (uint256 day = 1; day <= 6; ++day) {
+            // A daily observation, followed by a checkpoint halfway to the next observation.
+            uint256 elapsed = day == 1 ? 1 days : 12 hours;
+            vm.warp(w.start + day * 1 days);
+            liveAt = block.timestamp;
+            live = uint256(int256(w.capital) + marks[day - 1]);
+            _weeklyCheckpoint(w, elapsed, marks[day - 1]);
+            _weeklyFlows(w, day);
+            if (changeApr && day == 3) {
+                // Operational dividend-rate update; Saturn's base APR remains irrelevant to Senior.
+                AccessControlManager(address(a.acm())).grantRole(keccak256("UPDATER_FEED_ROLE"), address(this));
+                targetApr = 120_000_000_000;
+                baseApr = 900_000_000_000;
+                a.onAprChanged();
+                w.apr = 0.12e18;
+                assertEq(a.aprSrt().unwrap(), w.apr);
+            }
+            vm.warp(block.timestamp + 12 hours);
+            _weeklyCheckpoint(w, 12 hours, marks[day - 1]);
+            assertLt(liveAt, block.timestamp, "benchmark accrues between daily marks");
+        }
+        vm.warp(w.start + 7 days);
+        observed = block.timestamp;
+        liveAt = observed;
+        settled = uint256(int256(w.capital) + finalProfit);
+        live = settled;
+        uint256 senior = w.principal + w.entitlement;
+        w.entitlement += senior * (w.apr * 12 hours / 365 days) / 1e18;
+        senior = w.principal + w.entitlement;
+        uint256 fee = finalProfit > 0 ? uint256(finalProfit) / 20 : 0;
+        _checkPreviewAndUpdate(senior, settled - senior - fee);
+        assertEq(a.reserveNav(), fee, "fee applies only to underlying weekly gain");
+        assertEq(a.lastReconciliation(), observed);
+        assertEq(a.srtPnLBenchmark(), 0);
+        assertEq(a.srtPnLProjected(), 0);
+        // Net flows: +300 deposits -150 withdrawals. No part of economic strategy PnL goes to Senior.
+        assertEq(int256(a.nav()) - int256(2150e18), finalProfit);
+        assertApproxEqAbs(a.jrtBaseNav(), settled - w.principal - w.entitlement - fee, 50_000);
+        a.updateAccounting();
+        assertApproxEqAbs(a.srtBaseNav(), senior, 50_000, "weekly settlement cannot pay twice");
+        // The next week immediately resumes continuous accrual from the settled Senior balance.
+        vm.warp(block.timestamp + 12 hours);
+        uint256 nextSenior = senior + senior * (w.apr * 12 hours / 365 days) / 1e18;
+        _checkPreviewAndUpdate(nextSenior, live - nextSenior - fee);
+    }
+
+    function test_dailyMtmWeeklyGainWithDepositsAndExits() public { _week(200e18, false); }
+    function test_dailyMtmWeeklyLossWithDepositsAndExits() public { _week(-100e18, false); }
+    function test_operationalBenchmarkChangeDuringWeeklyEpoch() public { _week(200e18, true); }
 }

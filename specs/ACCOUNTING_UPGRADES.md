@@ -50,6 +50,14 @@ The timelock must have ProxyAdmin ownership and `UPDATER_STRAT_CONFIG_ROLE`, plu
 
 An unset model means zero premium. Batching prevents transactions from interleaving, but `setRiskModel` itself checkpoints before installing the model. The preceding reconciliation is therefore necessary to avoid allocating the old epoch's pending settled gain at zero premium; an ordinary checkpoint that does not reconcile is insufficient. Validate the batch against the deployed state and verify the installed model and resulting Senior APR.
 
+## Uninsured wipeout at par
+
+In DYS/MTM, a total strategy loss at `valuationPrice == 1e18`, with no available insurance, reverts with `NavBelowMinimum`: the ordinary waterfall cannot consume Junior's protected `ONE_ASSET`. Stored accounting remains unchanged; retrying alone does not settle the loss.
+
+The operator can add assets directly to the underlying strategy until its reported NAV backs the protected dust, then retry accounting. A normal tranche deposit cannot do this because it checkpoints first and reverts. Allow for token-conversion rounding: the test supplies one asset plus one smallest base-asset unit. Verify the resulting strategy NAV and stored NAVs before considering reopening the market.
+
+This requires real new backing. The temporary recovery implementation below repairs excess valuation credit and cannot fix this at-par case. See `test/regression/InsuranceSettlementOperations.t.sol`.
+
 ## Temporary terminal Junior dust recovery
 
 `contracts/tranches/accounting/recovery` contains a recovery subclass for each accounting variant. Normal implementations do not expose `settleTerminalJuniorDust`. The subclasses add no storage slots; their constructor parameters must match the original implementation's decimals and immutable accounting flags. Use the same accounting version and verify storage compatibility and deployed bytecode size before deploying the recovery implementation.

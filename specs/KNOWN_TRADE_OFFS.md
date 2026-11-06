@@ -1,6 +1,6 @@
 # Known trade-offs
 
-This register records explicitly accepted limitations and policy decisions so they can be reviewed later. Acceptance does not mean an issue is fixed or that its impact is negligible.
+This register records accepted limitations, policy decisions, and open issues so they can be reviewed later. Each entry's status states whether it is accepted. Acceptance does not mean an issue is fixed or that its impact is negligible.
 
 ## Maintenance
 
@@ -164,3 +164,13 @@ After a valuation loss, the operator assesses market conditions and may set the 
 ### Possible fix and validation
 
 Align projected valuation-loss coverage with available live Junior backing, including repeated updates, recovery, reconciliation and actual insurance payouts. The accounting-level scenarios in `test/PoC/Cyfrin/LiveMtmLossDuringDepegUncovered.t.sol` reproduce the accepted behavior; they do not execute a full Tranche/CDO withdrawal or vault payout. See [SIP-10, Section 10.1](SIPs/SIP-10-mtm-projection.md#101-live-losses-during-a-valuation-loss).
+
+## KT-007: Dynamic risk premium can change a deposit quote at checkpoint
+
+**Status:** Open; not accepted
+**Reference:** FLOW-03, `test/regression/FullStackSettlement.t.sol`
+
+### Behavior and impact
+
+With a ratio-dependent risk model and an open MTM gain, the checkpoint before a deposit can change the premium and share price. In the tested Junior deposit of 100 assets, execution mints about 0.000000632 fewer shares than `previewDeposit` quotes, with either pricing mode. This observed amount is not a general bound on the discrepancy.
+
