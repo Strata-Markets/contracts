@@ -109,7 +109,8 @@ abstract contract DailyLossFloorBase is StoredNavFixture {
         _price(0.4e18);
         uint256 credit = _m().srtInsuranceFundNav();
         assertGt(credit, 0);
-        assertEq(_baseline(), int256(1000e18 + credit), "floor protects principal plus valuation credit");
+        assertEq(_m().floorRate(), 0, "insurance disables the floor");
+        assertEq(_baseline(), int256(1000e18 + credit), "baseline still tracks valuation credit");
         _price(0.45e18);
         uint256 reducedCredit = _m().srtInsuranceFundNav();
         assertLt(reducedCredit, credit);
@@ -117,12 +118,14 @@ abstract contract DailyLossFloorBase is StoredNavFixture {
         _price(1e18);
         assertEq(_baseline(), 1000e18, "credit unwind restores principal baseline");
         assertEq(_m().srtInsuranceFundNav(), 0);
+        assertEq(_m().floorRate(), 0, "recovery does not restore the floor");
+        a.setFloorRate(0.01e18); // Restore explicitly after recovery.
         vm.warp(block.timestamp + 1 hours);
         _settle(1600e18);
         assertEq(a.srtBaseNav(), 990e18, "cancelled credit cannot inflate floor");
     }
 
-    function test_valuationCreditUnwindAfterRollover() public {
+    function test_valuationCreditUnwindAfterWindowExpiry() public {
         a.setFloorRate(0.01e18);
         _price(0.4e18);
         vm.warp(_m().windowEnd());
@@ -135,7 +138,8 @@ abstract contract DailyLossFloorBase is StoredNavFixture {
         uint256 credit = _m().srtInsuranceFundNav();
         assertGt(credit, 0);
         _price(1e18);
-        assertEq(_baseline(), before - int256(credit), "unwind also adjusts rolled baseline");
+        assertEq(_baseline(), before - int256(credit), "unwind adjusts baseline after window expiry");
+        assertEq(_m().floorRate(), 0);
         assertEq(_m().srtInsuranceFundNav(), 0);
         assertEq(_baseline(), int256(a.srtBaseNav()));
     }

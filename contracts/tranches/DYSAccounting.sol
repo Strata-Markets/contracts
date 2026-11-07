@@ -1464,6 +1464,7 @@ contract DYSAccounting is AccountingStorage, AccountingOperations, IAccounting {
         if (jrtNavT1Real <= ONE_ASSET && jrtNavT1Real < jrtBaseNav) {
             _disablePerformanceFee();
             _disableFeeReserveAccrual();
+            _disableFloorRate();
         }
         jrtBaseNav = jrtNavT1Real;
         reserveNav = reserveNavT1;
@@ -1495,6 +1496,7 @@ contract DYSAccounting is AccountingStorage, AccountingOperations, IAccounting {
         // must cover the full new claim in the same transaction.
         require(covered == newClaim, "CoverageUnderfunded");
         insuranceAmount = insuranceAmountT1;
+        _disableFloorRate();
         emit InsuranceClaimed(covered, insuranceAmount);
     }
 
@@ -1660,6 +1662,15 @@ contract DYSAccounting is AccountingStorage, AccountingOperations, IAccounting {
         syncAprs();
     }
 
+    /// @dev Use the loss waterfall after Junior depletion or insurance coverage; only setFloorRate restores the floor.
+    function _disableFloorRate() internal {
+        if (floorRate == 0) {
+            return;
+        }
+        floorRate = 0;
+        emit FloorRateChanged(0);
+    }
+
     /// @dev Suspends performance fees after a loss; only setReserveBps can re-enable them.
     function _disablePerformanceFee() internal {
         if (reserveBps == 0) {
@@ -1717,6 +1728,7 @@ contract DYSAccounting is AccountingStorage, AccountingOperations, IAccounting {
         }
         uint256 covered = insurancePool.coverAndSlash(address(cdo), uncovered);
         if (covered > 0) {
+            _disableFloorRate();
             // Credit Senior the owed tokens now and hold the matching claim until it is paid out at
             // redemption, so nav + insuranceAmount == jrt + srt + reserve + underwriter fee keeps balancing.
             srtInsuranceFundNav += covered;

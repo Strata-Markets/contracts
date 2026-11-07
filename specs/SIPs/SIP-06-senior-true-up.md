@@ -203,6 +203,8 @@ Subject to the zero-denominator guard and fallback described above, this formula
 
 The Accounting contract enforces a configurable **daily loss floor** for the Senior tranche (e.g. `-0.1%` per day). A zero `floorRate` disables the floor.
 
+DYS and MTM automatically disable the floor on Junior depletion or when insurance coverage is allocated. A depeg alone suspends performance fees and reserve accrual from tranche fees but preserves the floor while Junior can cover the shortfall. Recovery does not restore these settings automatically; see [SIP-07, Section 8.4](SIP-07-nav-loss.md#84-automatic-fee-and-floor-suspension).
+
 The floor uses a **rolling 24h window with a fixed starting NAV and a flow-adjusted baseline**. The loss allowance scales with that baseline rather than remaining a fixed amount throughout the window.
 
 ### Definitions

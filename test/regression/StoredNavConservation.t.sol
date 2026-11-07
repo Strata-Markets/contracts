@@ -44,7 +44,7 @@ abstract contract StoredNavFixture is Test {
     address internal constant RECEIVER = address(0xB0B);
 
     function _implementation() internal virtual returns (address);
-    function _isMtm() internal pure virtual returns (bool);
+    function _isMtm() internal view virtual returns (bool);
     function _navDecimals() internal view virtual returns (uint256) { return 18; }
     function _initialCapital() internal view virtual returns (uint256) { return 1000 * 10 ** _navDecimals(); }
 

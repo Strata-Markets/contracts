@@ -115,6 +115,17 @@ valuationLoss = (valuationPrice < 1e18)
 
 When Symbiotic insurance covers a valuation shortfall, conservative Senior redemption excludes unreconciled projection from the non-insurance NAV but retains the exiter's pro-rata share of the current insurance claim, including coverage booked for existing projection. The claim may be resized by the accounting checkpoint before redemption. See [SIP-09, Section 3.1](SIP-09-conservative-redemption-price.md#31-conservative-senior-redemption-during-insured-valuation-loss) and the [insurance policy](../symbiotic/README.md#conservative-senior-redemptions-with-valuation-coverage).
 
+### 8.4 Automatic fee and floor suspension
+
+DYS and MTM apply these settings whenever a below-par valuation price is set, or accounting reduces Junior's real NAV to `ONE_ASSET` or below:
+
+* Disable performance fees (`reserveBps = 0`).
+* Set both tranche fee retention rates to 100%, stopping new reserve accrual from those fees.
+
+On Junior depletion or when insurance coverage is allocated, DYS and MTM also disable the daily Senior loss floor (`floorRate = 0`); losses follow the standard loss waterfall. A below-par valuation update preserves the configured floor while Junior can cover the shortfall.
+
+Existing reserve assets remain available to absorb losses. Recovery does not restore these settings automatically; an authorized operator must explicitly restore them when appropriate.
+
 ## 9. Recovery Behavior
 As valuation recovers:
 ```plaintext
@@ -136,7 +147,7 @@ The authorized valuation keeper calls `StrataCDO.setValuationPrice(price)`, whic
 
 1. Requires `0.0001e18 <= price && price <= 1e18` and detects entry into a valuation loss.
 2. Checkpoints pending accounting under the old price, deferring valuation coverage resizing and top-up until the new price is applied.
-3. For a below-par price, disables performance fees and reserve accrual from tranche fees.
+3. For a below-par price, disables performance fees and reserve accrual from tranche fees. The configured daily Senior loss floor is preserved unless Junior is depleted or insurance coverage is allocated.
 4. Resynchronizes entry self-funding and existing valuation insurance credit for the new price. Partial recovery preserves the entry basis; full re-peg clears the entry self-funding trackers.
 5. Stores `valuationPrice` and sets `valuationUpdatedAt = block.timestamp`. It sets `valuationEnteredAt` only on entry into a valuation loss.
 6. Requests coverage for any remaining valuation shortfall and emits `ValuationPriceChanged`.

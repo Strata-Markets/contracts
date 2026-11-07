@@ -8,6 +8,15 @@ via_ir = true
 solc = '0.8.28'
 dynamic_test_linking = true
 
+# STATE-01: bounded stateful campaigns; leave the ordinary unit/fork profile unchanged.
+[profile.stateful.invariant]
+runs = 128
+depth = 64
+fail_on_revert = true
+shrink_run_limit = 128
+include_storage = false
+include_push_bytes = false
+
 [fmt]
 line_length = 100
 func_attrs_with_params_multiline = true

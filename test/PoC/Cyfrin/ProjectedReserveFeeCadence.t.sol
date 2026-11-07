@@ -26,6 +26,11 @@ import { MockMTMStrategy } from "../../../contracts/test/MockMTMStrategy.sol";
 
 /// @dev Shared accounting ABI
 interface IProjAccounting {
+    function reserveNav() external view returns (uint256);
+    function underwriterFeeNav() external view returns (uint256);
+    function srtBaseNav() external view returns (uint256);
+    function jrtBaseNav() external view returns (uint256);
+    function jrtNavProjected() external view returns (uint256);
     function setReserveBps(uint256) external;
     function setUnderwriterFeeBps(uint256) external;
     function setRiskParameters(UD60x18, UD60x18, UD60x18) external;
@@ -249,9 +254,104 @@ abstract contract ProjectedReserveFeeCadenceBase is Test {
     function test_SeniorExit() public { _measure(4, false); }
     function test_UnderwriterFee() public { _measure(0, true); }
 
+    /// @dev Measure the fee-only effect against the same flow with reserve fees disabled.
+    ///      Two checkpoints per epoch (one per half), 12-hour and hourly cadences share flow times.
+    function test_feeCadenceMeasurements() public {
+        for (uint256 kind; kind < 6; ++kind) {
+            uint256 root = vm.snapshotState();
+            if (kind == 5) {
+                vm.prank(address(cdo));
+                accounting.setUnderwriterFeeBps(0.2e18);
+            }
+            uint256 flow = kind == 5 ? 0 : kind;
+            uint256 baseline = vm.snapshotState();
+            uint256 sparse = _runPath(1, flow);
+            vm.revertToState(baseline);
+            accounting.setReserveBps(0);
+            uint256 sparseControl = _runPath(1, flow);
+            for (uint256 cadence; cadence < 2; ++cadence) {
+                // Seven checkpoints per half gives a 12-hour cadence; 84 gives hourly.
+                uint256 steps = cadence == 0 ? 7 : 84;
+                vm.revertToState(baseline);
+                uint256 frequent = _runPath(steps, flow);
+                vm.revertToState(baseline);
+                accounting.setReserveBps(0);
+                uint256 control = _runPath(steps, flow);
+                uint256 difference = _abs(
+                    (int256(frequent) - int256(sparse))
+                    - (int256(control) - int256(sparseControl))
+                );
+                emit log_named_uint("flow (5 = underwriter fees)", kind);
+                emit log_named_uint("checkpoints per half epoch", steps);
+                emit log_named_uint("fee-only cadence difference (wei)", difference);
+                // Scenario-specific regression ceilings, rounded up from measured maxima:
+                // no flow/deposits < 1.26e8 wei; exits < 0.000043568 assets;
+                // 20% UW fee < 0.007094 (12-hour) / 3.205954 (hourly) assets.
+                // These are approximation budgets for this 10M/7-day fixture, not universal bounds.
+                uint256 limit = kind == 5
+                    ? (cadence == 0 ? 0.0071e18 : 3.206e18)
+                    : (kind >= 3 ? 0.000044e18 : 126_000_000);
+                assertLe(difference, limit, "fee-only cadence regression budget");
+            }
+            vm.revertToState(root);
+        }
+    }
+
 }
 
 abstract contract ConservativeProjectedReserveFeeCadenceBase is ProjectedReserveFeeCadenceBase {
+    function test_realizedPerformanceFeeIsIndependentOfProjectionCadence() public {
+        vm.prank(address(cdo));
+        accounting.setUnderwriterFeeBps(0.2e18);
+        uint256 root = vm.snapshotState();
+        uint256[3] memory cadences = [uint256(1), 14, 168];
+        for (uint256 i; i < cadences.length; ++i) {
+            _project(cadences[i]);
+            assertEq(accounting.reserveNav(), 0);
+            assertEq(accounting.underwriterFeeNav(), 0);
+            vm.warp(block.timestamp + 1);
+            strategy.setTotalAssets(strategy.totalAssetsValue() + 20_000e18);
+            _poke();
+            assertEq(accounting.reserveNav(), 1000e18,
+                "20k realized gain less 10k watermark gap, charged at 10%");
+            vm.revertToState(root);
+        }
+    }
+
+    function test_projectionEstimatesDoNotBookFeeBuckets() public {
+        uint256 seniorBefore = accounting.srtBaseNav();
+        uint256 snap = vm.snapshotState();
+        _project(1);
+        uint256 gross = accounting.srtBaseNav() - seniorBefore;
+        uint256 juniorWithoutFee = accounting.jrtBaseNav();
+        uint256 projectedJunior = accounting.jrtNavProjected();
+        vm.revertToState(snap);
+        vm.prank(address(cdo));
+        accounting.setUnderwriterFeeBps(0.2e18);
+        _project(1);
+        uint256 estimate = gross * 0.1e18 / 1e18; // 50% risk premium * 20% UW fee.
+        assertEq(accounting.srtBaseNav(), seniorBefore + gross - estimate);
+        assertEq(accounting.jrtBaseNav(), juniorWithoutFee + estimate,
+            "real Junior funds only net Senior projection");
+        assertEq(accounting.jrtNavProjected(), projectedJunior,
+            "redeemable Junior still excludes expected UW fee");
+        assertEq(accounting.reserveNav(), 0, "projection does not book performance fees");
+        assertEq(accounting.underwriterFeeNav(), 0, "projection does not book UW fees");
+
+        uint256 gain = 20_000e18;
+        vm.warp(block.timestamp + 1);
+        strategy.setTotalAssets(strategy.totalAssetsValue() + gain);
+        _poke();
+        assertEq(accounting.reserveNav(), (gain - LOSS) / 10,
+            "actual performance fee uses realized gain above watermark");
+        assertGt(accounting.underwriterFeeNav(), 0, "UW fee booked at reconciliation");
+        uint256 reserve = accounting.reserveNav();
+        uint256 underwriter = accounting.underwriterFeeNav();
+        _poke();
+        assertEq(accounting.reserveNav(), reserve);
+        assertEq(accounting.underwriterFeeNav(), underwriter);
+    }
+
     /// @dev DYS and MTM take their risk premium from an external model only
     function _setRiskPremium(UD60x18 x, UD60x18 y, UD60x18 k) internal override {
         accounting.setRiskModel(new RiskPremiumPower(x, y, k));
