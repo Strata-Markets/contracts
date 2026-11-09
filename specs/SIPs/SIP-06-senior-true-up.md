@@ -100,6 +100,8 @@ At epoch end:
 
 ### Senior Allocation
 
+In DYS and MTM, the allocation risk premium uses tranche NAVs with tracked Senior projection and its Junior mirror unwound. Actual deposits, exits and other accounting changes remain in this basis; it is not a frozen epoch-start ratio. APR updates still use the current tranche ratio.
+
 For proportional reconciliation, using fractional `RiskPremium` and the accrued trackers:
 
 ```

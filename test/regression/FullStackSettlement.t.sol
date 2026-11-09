@@ -92,19 +92,49 @@ abstract contract FullStackSettlementBase is RoundTripStackBase {
         _fourOperations(jrt);
         _fourOperations(srt);
     }
-    /// @dev Characterization of an unresolved preview discrepancy, not an accepted policy:
-    /// a ratio-dependent premium changes on the checkpoint before deposit pricing.
+    /// @dev Dynamic allocation premiums use reconstructed NAV, not the projection being allocated.
     function _dynamicPremiumDepositQuoteAtCheckpoint() internal {
         a.setRiskModel(new RiskPremiumPower(UD60x18.wrap(0.2e18), UD60x18.wrap(0.2e18), UD60x18.wrap(0.3e18)));
         vm.warp(block.timestamp + 1 days);
         token.mint(address(strategy), 40e18);
         strategy.setTotalAssets(2040e18);
-        _poke();
         uint256 quote = jrt.previewDeposit(100e18);
-        uint256 received = _deposit(jrt, carol, 100e18);
-        assertLt(received, quote, "checkpoint changes the previewed share price");
-        assertLt(quote - received, 1e12, "observed discrepancy is below one millionth of a share");
+        uint256 previewJunior = jrt.totalAssetsDepositable();
+        for (uint256 i; i < 4; ++i) {
+            _poke();
+            assertEq(a.jrtNavProjected(), previewJunior, "checkpoint stores the previewed split");
+            assertEq(jrt.previewDeposit(100e18), quote, "identical checkpoints preserve the deposit quote");
+            _identity();
+        }
+        assertEq(_deposit(jrt, carol, 100e18), quote, "execution matches the original preview");
         _identity();
+        _fourOperations(jrt);
+        _fourOperations(srt);
+    }
+    function _dynamicPremiumAcrossMarks(bool depeg) internal {
+        a.setRiskModel(new RiskPremiumPower(UD60x18.wrap(0.2e18), UD60x18.wrap(0.2e18), UD60x18.wrap(0.3e18)));
+        a.setFloorRate(0.01e18);
+        if (depeg) {
+            cdo.setValuationKeeper(address(this));
+            cdo.setValuationPrice(0.9e18);
+            cdo.setActionStates(address(jrt), true, true);
+            cdo.setActionStates(address(srt), true, true);
+        }
+        uint256[4] memory marks = [uint256(1980e18), 2000e18, 2040e18, 1990e18];
+        for (uint256 i; i < marks.length; ++i) {
+            vm.warp(block.timestamp + 1 hours);
+            strategy.setTotalAssets(marks[i]);
+            uint256 juniorQuote = jrt.previewDeposit(100e18);
+            uint256 seniorQuote = srt.previewDeposit(100e18);
+            for (uint256 j; j < 3; ++j) {
+                _poke();
+                assertEq(jrt.previewDeposit(100e18), juniorQuote, "Junior quote stable across marks");
+                assertEq(srt.previewDeposit(100e18), seniorQuote, "Senior quote stable across marks");
+                _identity();
+            }
+        }
+        _fourOperations(jrt);
+        _fourOperations(srt);
     }
     function test_exitFeesSplitBetweenReserveAndRetainedNav() public {
         cdo.setTwoStepConfigManager(address(this));
@@ -231,12 +261,16 @@ contract DYSConservativeFullStackTest is FullStackSettlementBase {
     function _conservative() internal pure override returns (bool) { return true; }
 }
 contract MTMLiveFullStackTest is FullStackSettlementBase {
-    function test_dynamicPremiumCanChangeMtmDepositQuoteAtCheckpoint() public { _dynamicPremiumDepositQuoteAtCheckpoint(); }
+    function test_dynamicPremiumPreservesMtmDepositQuoteAtCheckpoint() public { _dynamicPremiumDepositQuoteAtCheckpoint(); }
+    function test_dynamicPremiumAcrossGainLossRecovery() public { _dynamicPremiumAcrossMarks(false); }
+    function test_dynamicPremiumAcrossGainLossRecoveryDuringDepeg() public { _dynamicPremiumAcrossMarks(true); }
     function _mtm() internal pure override returns (bool) { return true; }
     function _conservative() internal pure override returns (bool) { return false; }
 }
 contract MTMConservativeFullStackTest is FullStackSettlementBase {
-    function test_dynamicPremiumCanChangeMtmDepositQuoteAtCheckpoint() public { _dynamicPremiumDepositQuoteAtCheckpoint(); }
+    function test_dynamicPremiumPreservesMtmDepositQuoteAtCheckpoint() public { _dynamicPremiumDepositQuoteAtCheckpoint(); }
+    function test_dynamicPremiumAcrossGainLossRecovery() public { _dynamicPremiumAcrossMarks(false); }
+    function test_dynamicPremiumAcrossGainLossRecoveryDuringDepeg() public { _dynamicPremiumAcrossMarks(true); }
     function _mtm() internal pure override returns (bool) { return true; }
     function _conservative() internal pure override returns (bool) { return true; }
 }

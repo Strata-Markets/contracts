@@ -272,6 +272,7 @@ jrtProjected = navMTM - srtProjected - projectedReserveFee
 Where:
 
 - Senior gain is based on DYS exposure through asset-time.
+- The allocation risk premium uses tranche NAVs after unwinding projection, so an MTM split cannot change its own premium on the next checkpoint. APR updates still use the current tranche ratio.
 - Senior projected PnL MUST be tracked as the current embedded projection, not accumulated repeatedly across multiple MTM updates.
 - Junior projected NAV absorbs MTM losses first unless the Senior floor or benchmark rules require Senior support.
 - Settled tranche NAVs MUST remain based on `navT0` until reconciliation.

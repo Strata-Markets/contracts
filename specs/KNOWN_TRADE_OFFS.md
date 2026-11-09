@@ -167,10 +167,12 @@ Align projected valuation-loss coverage with available live Junior backing, incl
 
 ## KT-007: Dynamic risk premium can change a deposit quote at checkpoint
 
-**Status:** Open; not accepted
+**Status:** Resolved; regression-tested
 **Reference:** FLOW-03, `test/regression/FullStackSettlement.t.sol`
 
 ### Behavior and impact
 
-With a ratio-dependent risk model and an open MTM gain, the checkpoint before a deposit can change the premium and share price. In the tested Junior deposit of 100 assets, execution mints about 0.000000632 fewer shares than `previewDeposit` quotes, with either pricing mode. This observed amount is not a general bound on the discrepancy.
+Previously, the checkpoint before a deposit changed the stored tranche ratio, so pricing recalculated the same MTM gain with a different premium. Execution could mint fewer shares than previewed.
+
+MTM allocation now calculates the premium from the NAVs reconstructed after unwinding projection. The projection no longer changes its own allocation premium. Regression tests cover deposit quotes, repeated checkpoints, gain/loss recovery, depeg, user flows, and two-pass reconciliation. APR updates continue to use the current tranche ratio.
 

@@ -1044,6 +1044,7 @@ contract DYSAccounting is AccountingStorage, AccountingOperations, IAccounting {
         int256 pnl,
         uint256 reserveIncrease,
         uint256 navT0,
+        uint256 jrtNavT0Real,
         uint256 srtNavT0,
         TNavSplitState memory state
     )
@@ -1055,7 +1056,9 @@ contract DYSAccounting is AccountingStorage, AccountingOperations, IAccounting {
         uint256 navTime_ = state.navTime > 0 ? state.navTime : navT0;
 
         // Note: riskPremium is capped at 1e18 (100%) via setRiskModel validation
-        riskPremium_ = calculateRiskPremium().unwrap();
+        // Use tranche NAVs with tracked Senior projection unwound, including its mirror in Junior.
+        // Actual flows remain in the NAV basis; this is not a frozen epoch-start ratio.
+        riskPremium_ = calculateRiskPremium(jrtNavT0Real, srtNavT0).unwrap();
         // Risk premium: srtFactor = 1 - riskPremium
         uint256 srtFactor = 1e18 - riskPremium_;
 
@@ -1193,6 +1196,7 @@ contract DYSAccounting is AccountingStorage, AccountingOperations, IAccounting {
             pnl,
             reserveNavT1 - reserveNavT0,
             navT0,
+            jrtNavT0Real,
             srtNavT0,
             state
         );
@@ -1569,10 +1573,14 @@ contract DYSAccounting is AccountingStorage, AccountingOperations, IAccounting {
     }
 
     function calculateRiskPremium() internal view returns (UD60x18) {
+        return calculateRiskPremium(jrtNavProjected, srtBaseNav);
+    }
+
+    function calculateRiskPremium(uint256 juniorNav, uint256 seniorNav) internal view returns (UD60x18) {
         (
             uint256 jrtEffective,
             uint256 srtEffective
-        ) = calcEffectiveNav(jrtNavProjected, srtBaseNav);
+        ) = calcEffectiveNav(juniorNav, seniorNav);
 
         UD60x18 tvlRatio = UD60x18.wrap(
             srtEffective == 0 ? 0 : ((srtEffective * 1e18) / (srtEffective + jrtEffective))

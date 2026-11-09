@@ -1519,7 +1519,9 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
         uint256 navTime_ = navTimeAccrued > 0 ? navTimeAccrued : navT0;
 
         // Note: riskPremium is capped at 1e18 (100%) via setRiskModel validation
-        UD60x18 riskPremium = calculateRiskPremium();
+        // Use tranche NAVs with tracked Senior projection unwound, including its mirror in Junior.
+        // Actual flows remain in the NAV basis; this prevents projection from changing its own premium.
+        UD60x18 riskPremium = calculateRiskPremium(jrtNavT0Real, srtNavT0);
         // Risk premium: srtFactor = 1 - riskPremium
         uint256 srtFactor = 1e18 - riskPremium.unwrap();
 
@@ -1911,10 +1913,14 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
     }
 
     function calculateRiskPremium() internal view returns (UD60x18) {
+        return calculateRiskPremium(jrtNavProjected, srtBaseNav);
+    }
+
+    function calculateRiskPremium(uint256 juniorNav, uint256 seniorNav) internal view returns (UD60x18) {
         (
             uint256 jrtEffective,
             uint256 srtEffective
-        ) = calcEffectiveNav(jrtNavProjected, srtBaseNav);
+        ) = calcEffectiveNav(juniorNav, seniorNav);
 
         UD60x18 tvlRatio = UD60x18.wrap(
             srtEffective == 0 ? 0 : ((srtEffective * 1e18) / (srtEffective + jrtEffective))

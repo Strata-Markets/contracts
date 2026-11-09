@@ -12,6 +12,7 @@ import {IAprPairFeed} from "../../contracts/tranches/interfaces/IAprPairFeed.sol
 import {RiskPremiumStatic} from
     "../../contracts/tranches/accounting/premium/RiskPremiumStatic.sol";
 import {UD60x18} from "@prb/math/src/ud60x18/ValueType.sol";
+import {RiskPremiumPower} from "../../contracts/tranches/accounting/premium/RiskPremiumPower.sol";
 
 /// @notice Regression checks for two-pass preview and execution parity.
 contract MTMTwoPassPreviewTest is Test {
@@ -172,6 +173,16 @@ contract MTMTwoPassPreviewTest is Test {
         (uint256 preview, uint256 actual) = _compare();
         assertApproxEqAbs(preview, actual, 1, "preview matches execution");
         assertEq(a.strategyRate(), rate);
+    }
+
+    function test_dynamicPremiumUsesReconstructedNavAcrossBothPasses() public {
+        _deploy(false, true);
+        a.setRiskModel(new RiskPremiumPower(UD60x18.wrap(0.2e18), UD60x18.wrap(0.2e18), UD60x18.wrap(0.3e18)));
+        _publish(2100e18, 2120e18);
+        _compare();
+        bytes32 state = _stateDigest();
+        a.updateAccounting();
+        assertEq(_stateDigest(), state, "repeated checkpoint preserves dynamic allocation");
     }
 
     function test_disabledMtmRespectedInTwoPassPreview() public {
