@@ -1839,7 +1839,9 @@ contract MTMAccounting is AccountingStorage, AccountingOperations, IAccounting {
 
         // Live Junior excludes mirrored Senior losses; retain benchmark accrued before depletion.
         uint256 jrtNavAvailable = Math.min(jrtBaseNav, jrtNavProjected);
-        if (useBenchmarkProjection && jrtNavT1Available > ONE_ASSET && jrtNavAvailable > ONE_ASSET) {
+        // MTM's split already includes this interval using starting headroom, even if the live loss depletes Junior.
+        // Persist that entitlement before advancing the index; APR-only projection also checks ending headroom.
+        if (useBenchmarkProjection && (useMTMProjection || jrtNavT1Available > ONE_ASSET) && jrtNavAvailable > ONE_ASSET) {
             uint256 benchmarkIndexT1 = getBenchmarkIndexT1(timestamp);
             int256 srtBenchmarkGain = calculateGain(
                 srtBaseNav, benchmarkIndexT1, benchmarkIndex

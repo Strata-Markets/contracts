@@ -155,6 +155,7 @@ abstract contract ValuationInsuranceFixture is Test {
 
 interface IFloorAccounting {
     function setFloorRate(uint256 rate) external;
+    function floorRate() external view returns (uint256);
     function setRiskModel(IRiskPremiumModel riskPremiumModel_) external;
     function windowStartSrtNav() external view returns (uint256);
     function windowNetFlows() external view returns (int256);
@@ -179,8 +180,10 @@ abstract contract ValuationFloorBaselineTests is ValuationInsuranceFixture {
         return uint256(int256(_floor().windowStartSrtNav()) + _floor().windowNetFlows());
     }
 
-    function _rollDuringDepeg(uint128 price) internal {
+    function _advanceDayDuringInsuredDepeg(uint128 price) internal {
         accounting.setValuationPrice(price);
+        assertGt(accounting.insuranceAmount(), 0);
+        assertEq(_floor().floorRate(), 0, "insurance disables the floor");
         vm.warp(block.timestamp + 1 days);
         mockStrategyTvl -= 1;
         accounting.updateAccounting();
@@ -190,6 +193,8 @@ abstract contract ValuationFloorBaselineTests is ValuationInsuranceFixture {
     function _recoverAndLose(uint256 loss) internal {
         accounting.setValuationPrice(1e18);
         assertApproxEqAbs(_baseline(), 1000e18, 2, "credit removed from baseline");
+        assertEq(_floor().floorRate(), 0, "recovery does not restore the floor");
+        _floor().setFloorRate(0.01e18); // Explicit operator restoration before testing floor allocation.
         uint256 juniorBefore = accounting.jrtBaseNav();
         uint256 slashedBefore = _totalSlashed();
         vm.warp(block.timestamp + 1 hours);
@@ -199,6 +204,31 @@ abstract contract ValuationFloorBaselineTests is ValuationInsuranceFixture {
         assertLe(juniorBefore - accounting.jrtBaseNav(), loss + 2, "no fictitious Junior loss");
         assertEq(_totalSlashed(), slashedBefore, "no extra slash after recovery");
         assertEq(_floor().underwriterFeeNav(), 0, "no fee on fictitious gain");
+    }
+
+    function test_UninsuredDepegKeepsFloorActive() public {
+        accounting.setValuationPrice(0.6e18);
+        assertEq(accounting.insuranceAmount(), 0);
+        assertEq(_floor().floorRate(), 0.01e18);
+        vm.warp(block.timestamp + 1 hours);
+        mockStrategyTvl -= 10e18;
+        accounting.updateAccounting();
+        assertApproxEqAbs(accounting.srtBaseNav(), 997e18, 2);
+        assertEq(accounting.insuranceAmount(), 0);
+        assertEq(_floor().floorRate(), 0.01e18);
+    }
+
+    function test_RecoveryWithoutRestorationKeepsFloorDisabled() public {
+        accounting.setValuationPrice(0.4e18);
+        accounting.setValuationPrice(1e18);
+        assertEq(accounting.insuranceAmount(), 0);
+        assertEq(_floor().floorRate(), 0);
+        vm.warp(block.timestamp + 1 hours);
+        mockStrategyTvl -= 10e18;
+        accounting.updateAccounting();
+        assertEq(accounting.srtBaseNav(), 1000e18);
+        assertEq(accounting.jrtBaseNav(), 990e18);
+        assertEq(_floor().floorRate(), 0);
     }
 
     function test_FloorResetPreservesValuationCredit() public {
@@ -211,13 +241,13 @@ abstract contract ValuationFloorBaselineTests is ValuationInsuranceFixture {
     }
 
     function test_RepegThenSmallLoss() public {
-        _rollDuringDepeg(0.4e18);
+        _advanceDayDuringInsuredDepeg(0.4e18);
         _recoverAndLose(10e18);
         assertApproxEqAbs(accounting.srtBaseNav(), 997e18, 2);
     }
 
     function test_RepegThenDustLoss() public {
-        _rollDuringDepeg(0.4e18);
+        _advanceDayDuringInsuredDepeg(0.4e18);
         _recoverAndLose(5);
         assertApproxEqAbs(accounting.srtBaseNav(), 1000e18, 5);
     }
@@ -225,7 +255,7 @@ abstract contract ValuationFloorBaselineTests is ValuationInsuranceFixture {
     function test_ThinJuniorDoesNotCauseAnotherSlash() public {
         mockStrategyTvl = 1100e18;
         accounting.updateBalanceFlow(0, 900e18, 0, 0);
-        _rollDuringDepeg(0.8e18);
+        _advanceDayDuringInsuredDepeg(0.8e18);
         _recoverAndLose(10e18);
     }
 
@@ -239,19 +269,19 @@ abstract contract ValuationFloorBaselineTests is ValuationInsuranceFixture {
         assertEq(_floor().windowNetFlows(), 0);
     }
 
-    /// @notice Valuation credit receives floor protection immediately, before any rollover.
-    function test_CreditProtectedBeforeRollover() public {
+    /// @notice Insurance disables the floor immediately; credit remains tracked in the baseline.
+    function test_InsuredLossUsesWaterfallBeforeWindowExpiry() public {
         accounting.setValuationPrice(0.4e18);
-        _checkCreditProtectedDuringDepeg();
+        _checkInsuredLossWithoutFloor();
     }
 
-    /// @notice Rolling the window preserves the same protection for principal plus credit.
-    function test_CreditProtectedAfterRollover() public {
-        _rollDuringDepeg(0.4e18);
-        _checkCreditProtectedDuringDepeg();
+    /// @notice An expired window does not reactivate a floor disabled by insurance.
+    function test_InsuredLossUsesWaterfallAfterWindowExpiry() public {
+        _advanceDayDuringInsuredDepeg(0.4e18);
+        _checkInsuredLossWithoutFloor();
     }
 
-    function _checkCreditProtectedDuringDepeg() internal {
+    function _checkInsuredLossWithoutFloor() internal {
         uint256 seniorBefore = accounting.srtBaseNav();
         uint256 creditBefore = accounting.srtInsuranceFundNav();
         uint256 juniorBefore = accounting.jrtBaseNav();
@@ -261,28 +291,31 @@ abstract contract ValuationFloorBaselineTests is ValuationInsuranceFixture {
         assertApproxEqAbs(baseline, 1501e18, 2, "baseline includes valuation credit");
         assertEq(baseline, seniorBefore);
 
-        // Capture the floor before the loss and any resulting valuation-coverage top-up.
-        uint256 expectedFloor = baseline * 99 / 100;
+        assertEq(_floor().floorRate(), 0);
+        // With benchmark disabled and floorRate zero, Junior absorbs this realized loss.
+        // Valuation coverage then replaces the Junior backing consumed by the loss.
         vm.warp(vm.getBlockTimestamp() + 1 hours);
         mockStrategyTvl -= 300e18;
         accounting.updateAccounting();
 
         uint256 additionalCredit = accounting.srtInsuranceFundNav() - creditBefore;
         uint256 seniorBeforeTopUp = accounting.srtBaseNav() - additionalCredit;
-        assertApproxEqAbs(seniorBeforeTopUp, expectedFloor, 2, "loss allocation respects the credit-inclusive floor");
+        assertApproxEqAbs(seniorBeforeTopUp, seniorBefore, 2, "no initial Senior loss with the floor disabled");
+        assertApproxEqAbs(additionalCredit, 300e18, 2, "coverage replaces consumed Junior backing");
         assertApproxEqAbs(
             juniorBefore - accounting.jrtBaseNav(),
-            300e18 - (seniorBefore - expectedFloor),
+            300e18,
             2,
-            "Junior absorbs the loss beyond Senior's allowance"
+            "Junior absorbs the realized loss"
         );
-        assertEq(_floor().underwriterFeeNav(), 0, "no gain fee on floor protection");
+        assertEq(_floor().underwriterFeeNav(), 0, "no gain fee on insurance coverage");
         assertEq(_baseline(), baseline + additionalCredit, "new valuation credit also adjusts the baseline");
         assertEq(_floor().windowEnd(), end, "loss and top-up do not reset the window");
+        assertEq(_floor().floorRate(), 0, "top-up keeps the floor disabled");
     }
 
     function test_PartialRecoveryAndFurtherDepeg() public {
-        _rollDuringDepeg(0.4e18);
+        _advanceDayDuringInsuredDepeg(0.4e18);
         uint256 end = _floor().windowEnd();
         uint256 creditBefore = accounting.srtInsuranceFundNav();
         accounting.setValuationPrice(0.45e18);
@@ -298,8 +331,10 @@ abstract contract ValuationFloorBaselineTests is ValuationInsuranceFixture {
     }
 
     function test_LossAtNextRolloverUsesCorrectBaseline() public {
-        _rollDuringDepeg(0.4e18);
+        _advanceDayDuringInsuredDepeg(0.4e18);
         accounting.setValuationPrice(1e18);
+        assertEq(_floor().floorRate(), 0, "recovery does not restore the floor");
+        _floor().setFloorRate(0.01e18); // Restore explicitly before testing floor behavior.
         vm.warp(block.timestamp + 1 days);
         mockStrategyTvl -= 10e18;
         accounting.updateAccounting();
@@ -308,9 +343,11 @@ abstract contract ValuationFloorBaselineTests is ValuationInsuranceFixture {
         assertEq(_floor().windowNetFlows(), 0);
     }
 
-    function test_RealLossStillReceivesFloorProtection() public {
-        _rollDuringDepeg(0.4e18);
+    function test_RealLossReceivesFloorProtectionAfterExplicitRestoration() public {
+        _advanceDayDuringInsuredDepeg(0.4e18);
         accounting.setValuationPrice(1e18);
+        assertEq(_floor().floorRate(), 0, "recovery does not restore the floor");
+        _floor().setFloorRate(0.01e18); // Restore explicitly before testing floor behavior.
         vm.warp(block.timestamp + 1 hours);
         mockStrategyTvl -= 200e18;
         accounting.updateAccounting();
@@ -347,8 +384,10 @@ contract ValuationFloorBaselineMTMTest is ValuationFloorBaselineTests {
     }
 
     function test_LiveDipAfterRecoveryDoesNotLiftSenior() public {
-        _rollDuringDepeg(0.4e18);
+        _advanceDayDuringInsuredDepeg(0.4e18);
         accounting.setValuationPrice(1e18);
+        assertEq(_floor().floorRate(), 0, "recovery does not restore the floor");
+        _floor().setFloorRate(0.01e18); // Restore explicitly before testing floor behavior.
         uint256 seniorBefore = accounting.srtBaseNav();
         uint256 juniorBefore = accounting.jrtBaseNav();
         uint256 navBefore = accounting.nav();

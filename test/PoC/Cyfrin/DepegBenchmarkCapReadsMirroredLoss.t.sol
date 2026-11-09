@@ -140,13 +140,23 @@ contract DepegBenchmarkCapReadsMirroredLossTest is Test {
     /// @dev an MTM loss of `dip` opens one hour into the epoch, then a year passes with the strategy flat
     function _runYear(uint256 dip) internal returns (uint256 benchmark) {
         vm.warp(vm.getBlockTimestamp() + 1 hours);
+        uint256 benchmarkAtLoss;
         if (dip > 0) {
+            // The elapsed hour uses starting headroom, before the new loss is observed.
+            uint256 snap = vm.snapshotState();
+            _poke();
+            benchmarkAtLoss = accounting.srtPnLBenchmark();
+            assertTrue(vm.revertToState(snap));
             mtmStrategy.setTotalAssets(accounting.nav() - dip);
             _poke();
+            assertEq(accounting.srtPnLBenchmark(), benchmarkAtLoss, "preserve the healthy hour included in the split");
         }
         vm.warp(vm.getBlockTimestamp() + 365 days);
         _poke();
         benchmark = accounting.srtPnLBenchmark();
+        if (dip > 0) {
+            assertEq(benchmark, benchmarkAtLoss, "depleted year adds no benchmark");
+        }
     }
 
     function test_depegBenchmarkUsesLiveJuniorHeadroom() public {
@@ -161,15 +171,18 @@ contract DepegBenchmarkCapReadsMirroredLossTest is Test {
         assertLt(juniorLoss, 0.01e18);
         vm.revertToState(snap);
 
+        uint256 seniorBeforeLoss = accounting.srtBaseNav();
         uint256 seniorLoss = _runYear(300e18);
         assertEq(accounting.jrtNavProjected(), 1e18);
         assertGt(accounting.jrtBaseNav(), 300e18, "mirrored loss remains in real Junior");
-        assertEq(seniorLoss, 0, "depletion interval and depleted year accrue nothing");
+        assertGt(seniorLoss, 0, "preserve benchmark from the healthy hour before depletion");
+        assertLt(seniorLoss, 0.01e18);
 
         pool.setCapacity(1_000_000e18);
         _settleAt(accounting.nav() - 300e18);
         uint256 realizedClaim = accounting.insuranceAmount() - accounting.srtInsuranceFundNav();
-        assertApproxEqAbs(realizedClaim, 101e18, 0.01e18, "insurance covers principal, no new depleted benchmark");
+        uint256 expectedClaim = seniorBeforeLoss + seniorLoss + 1e18 - accounting.nav();
+        assertApproxEqAbs(realizedClaim, expectedClaim, 10, "insurance covers principal and preserved benchmark only");
     }
 
     function _checkPendingInterval(uint256 dip) internal {
@@ -208,19 +221,24 @@ contract DepegBenchmarkCapReadsMirroredLossTest is Test {
         uint256 settledNav = accounting.nav();
 
         vm.warp(vm.getBlockTimestamp() + 1 hours);
+        uint256 snap = vm.snapshotState();
+        _poke();
+        uint256 benchmarkAtLoss = accounting.srtPnLBenchmark();
+        assertGt(benchmarkAtLoss, priorBenchmark, "healthy hour accrues benchmark");
+        assertTrue(vm.revertToState(snap));
         mtmStrategy.setTotalAssets(settledNav - 300e18);
         _poke();
         assertEq(accounting.jrtNavProjected(), 1e18);
-        assertEq(accounting.srtPnLBenchmark(), priorBenchmark, "depleting interval excluded");
+        assertEq(accounting.srtPnLBenchmark(), benchmarkAtLoss, "preserve the interval included in the live split");
         vm.warp(vm.getBlockTimestamp() + 365 days);
         _poke();
-        assertEq(accounting.srtPnLBenchmark(), priorBenchmark, "prior entitlement preserved without new accrual");
+        assertEq(accounting.srtPnLBenchmark(), benchmarkAtLoss, "prior entitlement preserved without new accrual");
 
         mtmStrategy.setTotalAssets(settledNav);
         _poke();
-        assertEq(accounting.srtPnLBenchmark(), priorBenchmark, "recovery does not backfill");
+        assertEq(accounting.srtPnLBenchmark(), benchmarkAtLoss, "recovery does not backfill");
         vm.warp(vm.getBlockTimestamp() + 1 hours);
         _poke();
-        assertGt(accounting.srtPnLBenchmark(), priorBenchmark, "healthy accrual resumes");
+        assertGt(accounting.srtPnLBenchmark(), benchmarkAtLoss, "healthy accrual resumes");
     }
 }

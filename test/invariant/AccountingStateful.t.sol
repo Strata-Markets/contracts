@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
-import {StoredNavFixture} from "./StoredNavConservation.t.sol";
+import {StoredNavFixture} from "../regression/StoredNavConservation.t.sol";
 import {DYSAccounting} from "../../contracts/tranches/DYSAccounting.sol";
 import {MTMAccounting} from "../../contracts/tranches/MTMAccounting.sol";
 import {InsuranceVault} from "../../contracts/tranches/symbiotic/InsuranceVault.sol";
@@ -88,6 +88,21 @@ contract AccountingStatefulHandler is StoredNavFixture {
             uint256 junior = a.jrtBaseNav();
             _checkpoint();
             assertEq(a.insuranceAmount(), claim, "identical checkpoint cannot allocate insurance twice");
+            if (mtm && a.valuationPrice() < 1e18 && claim == 0 && a.srtPnLProjected() > 0
+                && a.srtBaseNav() != senior) {
+                // Valuation headroom can leave one wei for the second checkpoint, but must then stabilize.
+                assertGe(a.srtBaseNav(), senior, "rounding cannot reduce Senior NAV");
+                assertLe(a.srtBaseNav() - senior, 1, "valuation rounding is bounded to one wei");
+                assertEq(a.jrtBaseNav() + a.srtBaseNav(), junior + senior, "rounding only transfers tranche NAV");
+                senior = a.srtBaseNav();
+                junior = a.jrtBaseNav();
+                for (uint256 i; i < 3; ++i) {
+                    _checkpoint();
+                    assertEq(a.insuranceAmount(), claim, "rounding cannot allocate insurance");
+                    assertEq(a.srtBaseNav(), senior, "rounding cannot accumulate in Senior");
+                    assertEq(a.jrtBaseNav(), junior, "rounding cannot accumulate in Junior");
+                }
+            }
             assertEq(a.srtBaseNav(), senior, "identical checkpoint cannot ratchet Senior");
             assertEq(a.jrtBaseNav(), junior, "identical checkpoint cannot ratchet Junior");
         } else if (kind == 3) {

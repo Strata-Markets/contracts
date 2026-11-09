@@ -330,6 +330,8 @@ contract MTMNegativeProjectionTest is NegativeProjectionStack {
         accounting.setFloorRate(0.01e18);
         cdo.setValuationKeeper(address(this));
         cdo.setValuationPrice(0.5e18);
+        assertEq(accounting.insuranceAmount(), 0);
+        assertEq(accounting.floorRate(), 0.01e18, "uninsured depeg preserves the floor");
         uint256 senior = accounting.srtBaseNav();
         mtmStrategy.setTotalAssets(1980e18);
         _poke();
@@ -366,22 +368,35 @@ contract MTMNegativeProjectionTest is NegativeProjectionStack {
         assertEq(_projectedLoss(), 0);
     }
 
-    function test_InsuredValuationLossTemporaryDipRecovers() public {
+    function test_InsuredValuationDipKeepsFloorDisabledAndClaimStable() public {
         _setUpStack(100e18);
         _enableInsurance(10000e18, 0);
         accounting.setFloorRate(0.01e18);
         cdo.setValuationKeeper(address(this));
         cdo.setValuationPrice(0.5e18);
+        assertEq(accounting.floorRate(), 0, "insurance disables the floor");
         uint256 senior = accounting.srtBaseNav();
         uint256 claim = accounting.insuranceAmount();
+        assertGt(claim, 0);
+        uint256 capacity = pool.capacity();
+        uint256 settledNav = accounting.nav();
         mtmStrategy.setTotalAssets(1080e18);
         _poke();
-        assertGt(_projectedLoss(), 0);
+        // With benchmark off and floor disabled, this live loss is allocated to Junior.
+        assertEq(accounting.srtPnLProjected(), 0);
+        assertEq(accounting.srtBaseNav(), senior);
+        assertEq(accounting.insuranceAmount(), claim);
+        assertEq(accounting.nav(), settledNav, "the dip has not reconciled");
+        _poke();
+        assertEq(accounting.srtBaseNav(), senior, "identical checkpoint preserves Senior NAV");
+        assertEq(accounting.insuranceAmount(), claim, "identical checkpoint preserves coverage");
         mtmStrategy.setTotalAssets(1100e18);
         _poke();
         assertEq(_projectedLoss(), 0);
         assertEq(accounting.srtBaseNav(), senior);
         assertEq(accounting.insuranceAmount(), claim);
+        assertEq(pool.capacity(), capacity, "temporary dip and recovery do not allocate more insurance");
+        assertEq(accounting.floorRate(), 0, "recovery does not restore the floor");
     }
 
     function test_ValuationExitScalesLossByEffectiveNav() public {

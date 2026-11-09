@@ -19,6 +19,7 @@ interface IDYSResyncAccounting {
     function setValuationPrice(uint128 price) external returns (bool);
     function setInsurancePool(IInsurancePool pool) external;
     function setFloorRate(uint256 rate) external;
+    function floorRate() external view returns (uint256);
     function updateBalanceFlow(uint256, uint256, uint256, uint256) external returns (uint256);
     function updateAccounting() external;
     function insuranceAmount() external view returns (uint256);
@@ -86,47 +87,50 @@ contract DepegDYSRealizedPnLReslashTest is Test {
         a.updateAccounting();
     }
 
-    /// Junior 500, Senior 1,500, floor 1%/day, push to 0.4. Once the floor limits Senior losses,
-    /// losses can increase the claim; recovery gains remain valuation-scaled and release credit.
+    /// Junior 500, Senior 1,500, configured floor 1%/day, push to 0.4. Insurance disables the floor.
+    /// Junior absorbs realized losses; scaled recovery gains release credit without undoing prior slashes.
     function test_DYSRealizedLossThenScaledGainReducesClaim() public {
         _setUpMarket(500e18, 1_500e18);
-        a.setFloorRate(0.01e18); // Senior shares realized losses (floor 1%/day)
+        a.setFloorRate(0.01e18); // Insurance entry below disables this configured floor.
         a.setValuationPrice(PRICE); // de-peg push: 1,500 / 0.4 - 1,500 - 499 = 1,751 base claim
         uint256 claim0 = a.insuranceAmount();
         uint256 slashed0 = _slashed();
+        assertEq(a.floorRate(), 0, "insurance disables the floor");
         assertEq(claim0, 1_751e18, "push books 1,751 base");
         assertEq(slashed0, 700.4e18, "slashed 700.4 USD");
 
         uint256 settled = tvl;
         uint256 claim = claim0;
         uint256 released;
+        uint256 peakClaim = claim0;
         for (uint256 i; i < 5; ++i) {
-            _update(settled - 40e18); // realized 2% strategy loss, Senior shares it
+            uint256 juniorBefore = a.jrtBaseNav();
+            _update(settled - 40e18);
             uint256 afterLoss = a.insuranceAmount();
-            if (i == 0) {
-                assertLt(afterLoss, claim, "initial Senior-shared loss releases credit");
+            assertEq(a.floorRate(), 0);
+            assertApproxEqAbs(juniorBefore - a.jrtBaseNav(), 40e18, 2, "Junior absorbs the realized loss");
+            assertApproxEqAbs(afterLoss, claim + 40e18, 2, "coverage replaces consumed Junior backing");
+            if (afterLoss > peakClaim) {
+                peakClaim = afterLoss;
             }
-            // Later losses may reach the daily Senior floor and require coverage instead.
-            if (afterLoss < claim) {
-                released += claim - afterLoss;
-            }
+            assertApproxEqAbs(_slashed(), peakClaim * PRICE / 1e18, 10, "only a new funding peak requires slashing");
             uint256 slashedBefore = _slashed();
 
-            _update(settled); // realized gain back to the same strategy NAV
+            _update(settled); // Realized gain back to the same strategy NAV.
             claim = a.insuranceAmount();
-            assertLt(claim, afterLoss, "scaled gain releases more valuation credit");
+            assertLt(claim, afterLoss, "scaled gain releases valuation credit");
+            released += afterLoss - claim;
             assertEq(_slashed(), slashedBefore, "scaled gain needs no additional slash");
-            assertApproxEqAbs(_slashed(), claim * PRICE / 1e18 > slashedBefore ? claim * PRICE / 1e18 : slashedBefore, 2, "slash only beyond existing pending backing");
         }
 
         uint256 freshUsd = _slashed() - slashed0;
-        uint256 claimGrowthUsd = (claim > claim0 ? claim - claim0 : 0) * PRICE / 1e18;
+        uint256 peakGrowthUsd = (peakClaim - claim0) * PRICE / 1e18;
         console.log("claim before / after (base)  ", claim0, claim);
         console.log("released over 5 cycles (base)", released);
         console.log("slashed before / after (USD) ", slashed0, _slashed());
-        console.log("fresh slash / claim growth (USD)", freshUsd, claimGrowthUsd);
-        // Released backing is reused; only net claim growth requires fresh collateral.
-        assertApproxEqAbs(freshUsd, claimGrowthUsd, 10, "only claim growth needs fresh collateral");
+        console.log("fresh slash / peak growth (USD)", freshUsd, peakGrowthUsd);
+        // Pending collateral backs the highest claim reached; recovery does not reverse a slash.
+        assertApproxEqAbs(freshUsd, peakGrowthUsd, 10, "released pending backing is reused before fresh collateral");
     }
 
     /// Junior 1,000, Senior 1,000, no floor, push to 0.4. Senior's share of realized PnL (~30%) is below the price,
