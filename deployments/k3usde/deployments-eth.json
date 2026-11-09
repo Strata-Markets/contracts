@@ -463,5 +463,18 @@
     "gas": 670533,
     "deployer": "0x296400D87BE5cFB63C5025904cD006EBB23d15d5",
     "timestamp": 1792964385
+  },
+  {
+    "id": "K3AprPairProviderZero",
+    "name": "K3AprPairProviderZero",
+    "main": "./0xc/hardhat/K3AprPairProviderZero/K3AprPairProviderZero.ts",
+    "bytecodeHash": "0x2cf24967ea7c1007b0658535a52d5fc601d30d3b159afa481a850933f5fb3348",
+    "address": "0x4427A87514E46037Be68432199e8EF6F99f44330",
+    "block": 26379170,
+    "tx": "0xa75590b39c23f7ecb8991b8caa8e38831865af1c6528dfed30d77a75edb7f750",
+    "gas": 424516,
+    "deployer": "0x296400D87BE5cFB63C5025904cD006EBB23d15d5",
+    "timestamp": 1794249421,
+    "verified": "2026-11-09T18:38:08.496Z"
   }
 ]

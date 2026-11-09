@@ -19,6 +19,7 @@ import { IK3Vault } from '@0xc/hardhat/IK3Vault/IK3Vault';
 import { MockK3Vault } from '@0xc/hardhat/MockK3Vault/MockK3Vault';
 import { Tranche } from '@0xc/hardhat/Tranche/Tranche';
 import { MockStakedUSDe } from '@0xc/hardhat/MockStakedUSDe/MockStakedUSDe';
+import { K3AprPairProviderZero } from '@0xc/hardhat/K3AprPairProviderZero/K3AprPairProviderZero';
 
 type TUnderlyingTokens = {
     k3Vault: IK3Vault
@@ -51,11 +52,11 @@ export class K3DeploymentsBase extends DeploymentsBase<{
         const acm = await this.ensureACM();
         const { sUSDe } = await this.ensureUnderlying();
         // Base APRs start at 0; the keeper sets them via setBaseAPR / setBaseAPRProjected.
-        let { contract: provider } = await this.ds.ensure(K3AprPairProvider, {
+        let { contract: provider } = await this.ds.ensure(K3AprPairProviderZero, {
             arguments: [
                 acm.address,
                 sUSDe.address,
-                0.015e12,
+                0, //0.015e12,
             ],
         });
         if (this.accounts.safe.worker) {
