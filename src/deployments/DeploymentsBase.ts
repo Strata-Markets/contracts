@@ -48,6 +48,7 @@ import { $promise } from 'dequanto/utils/$promise';
 import { $account } from 'dequanto/utils/$account';
 import { Ownable } from 'dequanto/prebuilt/openzeppelin/Ownable';
 import { RiskPremiumSigmoid } from '@0xc/hardhat/RiskPremiumSigmoid/RiskPremiumSigmoid';
+import { RiskPremiumPower } from '@0xc/hardhat/RiskPremiumPower/RiskPremiumPower';
 import { MTMAccounting } from '@0xc/hardhat/MTMAccounting/MTMAccounting';
 
 
@@ -348,11 +349,15 @@ export abstract class DeploymentsBase<T extends ICdoDeploymentsBase = any> {
 
 
     async ensureTranches(cdo: StrataCDO) {
-        const { base } = await this.ensureUnderlying();
-
-        const acm = await this.ensureACM();
         const info = this.cdoInfo;
         const useConservativePrice = info.ContractVersions?.accountingOptions?.useConservativePrice ?? false;
+        const accountingType = info.ContractVersions?.accounting ?? 'discrete';
+        // DiscreteAccounting's settled views include projection, so they cannot provide conservative pricing.
+        if (useConservativePrice && (accountingType === 'discrete' || accountingType === 'isolated')) {
+            throw new Error(`useConservativePrice is not supported with ${accountingType} accounting`);
+        }
+        const { base } = await this.ensureUnderlying();
+        const acm = await this.ensureACM();
         let { contract: jrtVault } = await this.ds.ensureWithProxy(Tranche, {
             id: `${this.pfx}Jrt`,
             arguments: [useConservativePrice],
@@ -426,7 +431,7 @@ export abstract class DeploymentsBase<T extends ICdoDeploymentsBase = any> {
     }
 
     @memd.deco.memoize({ perInstance: true })
-    async ensureCooldowns(cdo?: StrataCDO) {
+    async ensureCooldowns() {
         const acm = await this.ensureACM();
         const { contract: erc20Cooldown } = await this.ds.ensureWithProxy(ERC20Cooldown, {
             id: this.getContractId('ERC20Cooldown'),
@@ -464,14 +469,14 @@ export abstract class DeploymentsBase<T extends ICdoDeploymentsBase = any> {
             }
         });
 
-        if (cdo != null) {
-            await this.ds.configure(cdo, {
-                shouldUpdate: $address.eq(await cdo.sharesCooldown(), sharesCooldown.address) === false,
-                updater: async () => {
-                    await cdo.$receipt().setSharesCooldown(this.owner, sharesCooldown.address);
-                }
-            });
-        }
+        // if (cdo != null) {
+        //     await this.ds.configure(cdo, {
+        //         shouldUpdate: $address.eq(await cdo.sharesCooldown(), sharesCooldown.address) === false,
+        //         updater: async () => {
+        //             await cdo.$receipt().setSharesCooldown(this.owner, sharesCooldown.address);
+        //         }
+        //     });
+        // }
 
         return {
             erc20Cooldown,
@@ -520,10 +525,16 @@ export abstract class DeploymentsBase<T extends ICdoDeploymentsBase = any> {
 
     async ensureStrataCdo() {
         const acm = await this.ensureACM();
-         const { base } = await this.ensureUnderlying();
+        const { base } = await this.ensureUnderlying();
+        const decimals = await base.decimals();
+        $require.True(0 < decimals && decimals <= 18, `Expected 0 < decimals <= 18; got ${decimals}`);
+        const sharesCooldown = await this.get(SharesCooldown);
         const { contract: cdo } = await this.ds.ensureWithProxy(StrataCDO, {
             id: `${this.pfx}CDO`,
-            arguments: [ $require.Address(base.address) ],
+            arguments: [
+                $require.Address(base.address),
+                $require.Address(sharesCooldown?.address, `SharesCooldown should be deployed before CDO`)
+            ],
             initialize: [
                 this.owner.address,
                 acm.address,
@@ -538,9 +549,14 @@ export abstract class DeploymentsBase<T extends ICdoDeploymentsBase = any> {
         const { base, ...tokens } = await this.ensureUnderlying();
 
         const acm = await this.ensureACM();
+        const {
+            erc20Cooldown,
+            unstakeCooldown,
+            sharesCooldown
+        } = await this.ensureCooldowns();
+
         const cdo = await this.ensureStrataCdo();
 
-        const { erc20Cooldown, unstakeCooldown, sharesCooldown } = await this.ensureCooldowns(cdo);
         const { strategy } = await this.ensureStrategy(cdo, acm, erc20Cooldown, unstakeCooldown);
         await this.ensureRole(this.ROLES.COOLDOWN_WORKER_ROLE, strategy.address);
 
@@ -673,6 +689,8 @@ export abstract class DeploymentsBase<T extends ICdoDeploymentsBase = any> {
         await this.addRoles();
         await this.ensureRole($contract.keccak256('UPDATER_CDO_APR_ROLE'), feed.address);
         await this.configureCooldowns(strategy);
+        // MTM/DYS revert on risk premium reads until a model is set, so configure it before any deposit.
+        await this._configureRiskPremium({ accounting });
 
         await this.ds.configure(accounting, {
             title: `Update Performance (Accounting Reserve BPS) Fee`,
@@ -721,7 +739,6 @@ export abstract class DeploymentsBase<T extends ICdoDeploymentsBase = any> {
 
         await this._configureFeeRetention(contracts);
         await this._configureExitBounds(contracts);
-        await this._configureRiskPremium(contracts);
         await this._configureMinumumJrtSrtRatios(contracts);
 
         await this.configureAprFeed(feed)
@@ -959,11 +976,14 @@ export abstract class DeploymentsBase<T extends ICdoDeploymentsBase = any> {
         accounting: Accounting
     }) {
         const risk = this.cdoInfo.riskPremium;
-        if (risk == null) {
+        const accountingType = this.cdoInfo.ContractVersions?.accounting;
+        // MTM/DYS have no built-in x/y/k premium and always need an external model.
+        const requiresModel = accountingType === 'mtm' || accountingType === 'dys';
+        if (risk == null && requiresModel === false) {
             return null;
         }
         const { accounting } = contracts;
-        if (risk.model?.type === 'sigmoid') {
+        if (risk?.model?.type === 'sigmoid') {
             const {min, max, k, sOptimal } = risk.model;
             const id = [min, max, k, sOptimal].join('-')
             const model = await this.common.ensureContract(RiskPremiumSigmoid, {
@@ -975,21 +995,23 @@ export abstract class DeploymentsBase<T extends ICdoDeploymentsBase = any> {
                     $bigint.toWei(sOptimal)
                 ]
             });
-            await this.ds.configure(accounting, {
-                title: `Update Accounting Risk Premium Model`,
-                value: model.address,
-                current: accounting.riskPremiumModel(),
-                updater: async (accounting, value) => {
-                    const acc = await this.getAccountByRole('UPDATER_STRAT_CONFIG_ROLE');
-                    await accounting.$receipt().setRiskModel(acc, model.address);
-                }
-            });
+            await this._configureRiskModel(accounting, model.address);
             return;
         }
 
-        const x = $bigint.toWei(risk.x ?? 0.2, 18);
-        const y = $bigint.toWei(risk.y ?? 0.2, 18);
-        const k = $bigint.toWei(risk.k ?? 0.3, 18);
+        const x = $bigint.toWei(risk?.x ?? 0.2, 18);
+        const y = $bigint.toWei(risk?.y ?? 0.2, 18);
+        const k = $bigint.toWei(risk?.k ?? 0.3, 18);
+
+        if (requiresModel) {
+            const id = [risk?.x ?? 0.2, risk?.y ?? 0.2, risk?.k ?? 0.3].join('-');
+            const model = await this.common.ensureContract(RiskPremiumPower, {
+                id: `RiskPremiumPower-${id}`,
+                arguments: [ x, y, k ]
+            });
+            await this._configureRiskModel(accounting, model.address);
+            return;
+        }
 
         await this.ds.configure(accounting, {
             title: `Update Accounting Risk Premium Parameters`,
@@ -1003,6 +1025,18 @@ export abstract class DeploymentsBase<T extends ICdoDeploymentsBase = any> {
             },
             updater: async (accounting, value) => {
                 await accounting.$receipt().setRiskParameters(this.owner, x, y, k);
+            }
+        });
+    }
+
+    private async _configureRiskModel(accounting: Accounting, model: TEth.Address) {
+        await this.ds.configure(accounting, {
+            title: `Update Accounting Risk Premium Model`,
+            value: model,
+            current: accounting.riskPremiumModel(),
+            updater: async (accounting, value) => {
+                const acc = await this.getAccountByRole('UPDATER_STRAT_CONFIG_ROLE');
+                await accounting.$receipt().setRiskModel(acc, model);
             }
         });
     }

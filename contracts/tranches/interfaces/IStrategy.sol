@@ -76,6 +76,15 @@ interface IStrategy is ICDOComponent {
 
 
     function depositFeeBps(address tranche, address tokenIn, uint256 tokenAmount) external view returns (uint256 feeBps);
+    /// @notice Returns an additional withdrawal fee in basis points.
+    /// @dev Queried only when strategy options are nonempty and shares are not being locked.
+    ///      Empty options use the default path without this additional fee.
+    ///      Uses 10_000 = 100%, like depositFeeBps. Added to the CDO fee and subject to tranche retention;
+    ///      this does not pay an underlying protocol fee.
+    /// @param baseAssets Requested net assets for withdraw; gross assets before fees for redeem.
+    ///      Amount-dependent policies must account for these different quote inputs.
+    /// @return feeBps Additional fee in basis points (100 = 1%). Configuration must keep the combined exit fee below 100%.
+    function withdrawalFeeBps(address tranche, address tokenOut, uint256 baseAssets, bytes memory options) external view returns (uint256 feeBps);
 
     function maxWithdraw(address tranche, address tokenIn, uint256 tokenAmount) external view returns (uint256 assets);
     function maxDeposit(address tranche, address tokenIn, uint256 tokenAmount) external view returns (uint256 assets);

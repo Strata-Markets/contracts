@@ -393,7 +393,7 @@ UTest.create({
                 const { error: errDeposit } = await $promise.caught(
                     $erc4626.depositMeta(srtVault, sUSDat, deployer, 50)
                 );
-                $require.match(/TokenDepositPaused/, errDeposit.message);
+                $require.match(/DepositRejectedByStrategy/, errDeposit.message);
 
                 await strategy.$receipt().setTokenConfig(deployer, sUSDat.address, {
                     jrtDepositsPaused: true,
@@ -408,7 +408,7 @@ UTest.create({
                 const { error: errWithdraw } = await $promise.caught(
                     $erc4626.redeemMeta(srtVault, sUSDat, deployer, '100%')
                 );
-                $require.match(/TokenWithdrawalPaused/, errWithdraw.message);
+                $require.match(/WithdrawalRejectedByStrategy/, errWithdraw.message);
             }
         });
     },

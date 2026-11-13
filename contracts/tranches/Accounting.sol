@@ -109,7 +109,7 @@ contract Accounting is IAccounting, CDOComponent {
     /// @notice Gross Senior NAV deposited during valuation loss and self-funded by Senior.
     uint256 public srtFundedGrossNav;
 
-    /// @notice Portion of funded Senior NAV that covers its own valuation loss.
+    /// @notice Remaining entry loss in USD, scaled to base-asset decimals; converted and capped when used.
     /// @dev Per-entry valuation recovery is not bucketed; small mismatches are socialized through the Senior share price.
     uint256 public srtFundNav;
 
@@ -325,10 +325,9 @@ contract Accounting is IAccounting, CDOComponent {
     }
 
 
-    /// @notice Reduces the accrued underwriter fee by the specified amount
-    /// @dev This function is called by the CDO contract when paying underwriter fee to the insurance middleware
-    /// @dev The CDO contract is responsible for withdrawing the corresponding tokens to the middleware
-    /// @param amount The amount by which to reduce the underwriter fee NAV
+    /// @notice Reduces accrued underwriter fees and settled NAV by the amount paid out.
+    /// @dev The CDO withdraws the corresponding tokens to its configured underwriter fee receiver.
+    /// @param amount Fee payout in base-asset units.
     function reduceUnderwriterFee (uint256 amount) external onlyCDO {
         updateAccountingInner(cdo.totalStrategyAssets());
 
@@ -338,6 +337,7 @@ contract Accounting is IAccounting, CDOComponent {
 
         underwriterFeeNav -= amount;
         nav -= amount;
+        adjustFeeWatermark(0, amount);
 
         emit UnderwriterFeeReduced(amount);
     }
@@ -391,6 +391,58 @@ contract Accounting is IAccounting, CDOComponent {
         updateAccountingInner(cdo.totalStrategyAssets());
     }
 
+    /// @notice Writes down an unfunded realized-loss claim against accrued fees, then Senior principal.
+    /// @dev CDO checkpoints first and supplies the vault funding valued in base assets.
+    ///      The operator must finalize available slash proceeds and confirm that further funding is unavailable.
+    ///      Fees absorb the gap first; the Senior loss limit excludes fees and valuation-credit unwind.
+    ///      The whole call reverts if the remaining gap cannot be resolved within that limit.
+    /// @param fundedBase Available vault funding, in base-asset units at the current valuation price.
+    /// @param maxPrincipalLoss Maximum principal loss the operator accepts, excluding valuation-credit unwind.
+    /// @return amount Principal loss recognized; zero if no principal loss is needed.
+    function writeDownInsuranceClaim(uint256 fundedBase, uint256 maxPrincipalLoss) external onlyCDO returns (uint256 amount) {
+        if (fundedBase >= insuranceAmount) {
+            return 0;
+        }
+        // Release excess valuation credit before charging either fees or Senior principal.
+        if (valuationPrice < 1e18) {
+            _resyncInsuranceFundNav(valuationPrice);
+        }
+        // Only the realized-loss claim is eligible; accrued fees absorb its funding gap first.
+        uint256 feeLoss = Math.min(underwriterFeeNav, Math.min(
+            Math.saturatingSub(insuranceAmount, fundedBase),
+            Math.saturatingSub(insuranceAmount, srtInsuranceFundNav)
+        ));
+        if (feeLoss > 0) {
+            underwriterFeeNav -= feeLoss;
+            insuranceAmount -= feeLoss;
+            emit UnderwriterFeeWrittenDown(feeLoss);
+        }
+        uint256 seniorAvailable = srtBaseNav;
+        amount = AccountingLib.insuranceWriteDown(AccountingLib.InsuranceWriteDownState({
+            claim: insuranceAmount,
+            seniorNav: srtBaseNav,
+            seniorAvailable: seniorAvailable,
+            valuationCredit: srtInsuranceFundNav,
+            fundedGross: srtFundedGrossNav,
+            selfFund: srtFundNav,
+            juniorAvailable: Math.saturatingSub(jrtBaseNav, ONE_ASSET),
+            price: valuationPrice
+        }), fundedBase, maxPrincipalLoss);
+        if (valuationPrice < 1e18) {
+            _scaleSrtFund(seniorAvailable, seniorAvailable - amount);
+        }
+        insuranceAmount -= amount;
+        srtBaseNav -= amount;
+        // Reduced principal can need less valuation credit; release it before checking funding.
+        if (valuationPrice < 1e18) {
+            _resyncInsuranceFundNav(valuationPrice);
+        }
+        require(insuranceAmount <= fundedBase, "InsuranceShortfallUnresolved");
+        _syncInsuranceClaim();
+        updateAprSrt(aprTarget, aprBase);
+        emit InsuranceClaimWrittenDown(amount);
+    }
+
     /// @notice Updates the Net Asset Values (NAVs) after deposits or withdrawals
     /// @dev This method should be called after any deposits or withdrawals are made in the tranches
     /// @dev It adjusts the NAVs for both Junior and Senior tranches, as well as the total NAV
@@ -407,56 +459,34 @@ contract Accounting is IAccounting, CDOComponent {
         uint256 srtAssetsIn,
         uint256 srtAssetsOut
     ) external onlyCDO returns (uint256 insuranceBaseOut) {
+        uint256 insuranceBaseOut_;
+        bool valuationWithdrawal = valuationPrice < 1e18 && srtAssetsOut > 0;
+        if (valuationWithdrawal) {
+            uint256 juniorCoverageOut;
+            uint256 seniorStrategyOut;
+            (juniorCoverageOut, seniorStrategyOut, insuranceBaseOut_) = _splitValuationWithdrawal(srtAssetsOut);
+            jrtAssetsOut += juniorCoverageOut;
+            // Senior base NAV includes both strategy assets and insurance credit.
+            srtAssetsOut = seniorStrategyOut + insuranceBaseOut_;
+        }
+        // New deposits must not change the funding attributed to an existing Senior withdrawal.
         srtFundNav += _trackSrtFundNavIn(srtAssetsIn);
 
-        if (valuationPrice < 1e18 && srtAssetsOut > 0) {
-            uint256 fundedFundOut;
-            if (srtFundedGrossNav > 0) {
-                (, uint256 srtNavEffective) = calcEffectiveNav(jrtBaseNav, srtBaseNav);
-                uint256 fundedGrossOut = Math.min(
-                    srtAssetsOut,
-                    Math.mulDiv(srtAssetsOut, srtFundedGrossNav, srtNavEffective)
-                );
-                fundedFundOut = Math.min(
-                    srtFundNav,
-                    Math.mulDiv(fundedGrossOut, 1e18 - valuationPrice, valuationPrice)
-                );
-                srtFundedGrossNav -= fundedGrossOut;
-                srtFundNav -= fundedFundOut;
-            }
-
-            uint256 jrtAssetsOutEffective = jrtAssetsOut;
-            (jrtAssetsOut, srtAssetsOut) = AccountingLib.splitValuatedNavOut(
-                jrtBaseNav,
-                srtBaseNav,
-                ONE_ASSET,
-                valuationPrice,
-                jrtAssetsOut,
-                srtAssetsOut
-            );
-            uint256 jrtCoverage = jrtAssetsOut - jrtAssetsOutEffective;
-            // Use the Senior-funded top-up to reduce Junior's realized coverage loss.
-            // Cap it by remaining Senior base capacity to avoid over-withdrawing Senior NAV.
-            uint256 remainingSrtCapacity = Math.saturatingSub(srtBaseNav + srtAssetsIn, srtAssetsOut);
-            uint256 coveredByFund = Math.min(
-                Math.min(Math.mulDiv(fundedFundOut, valuationPrice, 1e18), jrtCoverage),
-                remainingSrtCapacity
-            );
-            jrtAssetsOut -= coveredByFund;
-            srtAssetsOut += coveredByFund;
-        }
         // Senior's exit takes its share of the outstanding coverage with it. That slice is paid from
         // the insurance vault rather than the strategy, so srtBaseNav drops by the full outflow while
         // nav drops only by what actually leaves the strategy. Both sides of
         // nav + insuranceAmount == jrt + srt + reserve + underwriter fee then move by srtAssetsOut.
-        uint256 insuranceBaseOut_;
-        if (insuranceAmount > 0 && srtAssetsOut > 0 && srtBaseNav > 0) {
+        if (!valuationWithdrawal && insuranceAmount > 0 && srtAssetsOut > 0 && srtBaseNav > 0) {
+            // The claim may also back Junior dust; insurance cannot pay more than this exit.
             insuranceBaseOut_ = Math.min(
-                insuranceAmount,
+                Math.min(insuranceAmount, srtAssetsOut),
                 Math.mulDiv(srtAssetsOut, insuranceAmount, srtBaseNav)
             );
-            insuranceAmount -= insuranceBaseOut_;
             srtInsuranceFundNav = Math.saturatingSub(srtInsuranceFundNav, insuranceBaseOut_);
+        }
+        insuranceAmount -= insuranceBaseOut_;
+        if (insuranceBaseOut_ > 0) {
+            _syncInsuranceClaim();
         }
         insuranceBaseOut = insuranceBaseOut_;
 
@@ -477,16 +507,40 @@ contract Accounting is IAccounting, CDOComponent {
         }
     }
 
+    /// @dev Consume all backing components using the same pre-exit effective Senior NAV.
+    function _splitValuationWithdrawal(uint256 assetsOut)
+        internal returns (uint256 juniorOut, uint256 seniorStrategyOut, uint256 insuranceOut)
+    {
+        (, uint256 seniorEffective) = calcEffectiveNav(jrtBaseNav, srtBaseNav);
+        (juniorOut, seniorStrategyOut, insuranceOut) = AccountingLib.splitValuatedNavOut(
+            srtBaseNav, seniorEffective, insuranceAmount, assetsOut
+        );
+        srtInsuranceFundNav -= Math.mulDiv(assetsOut, srtInsuranceFundNav, seniorEffective);
+        srtFundedGrossNav -= Math.mulDiv(assetsOut, srtFundedGrossNav, seniorEffective);
+        srtFundNav -= Math.mulDiv(assetsOut, srtFundNav, seniorEffective);
+    }
+
     /// @notice Called by the CDO to account for a fee by moving NAV from a tranche to the reserve.
     function accrueFee (bool isJrt, uint256 amount) external onlyCDO {
         uint256 retentionBps = isJrt ? feeJrtRetentionBps : feeSrtRetentionBps;
-        uint256 amountToReserve = amount * (1e18 - retentionBps) / 1e18;
-        reserveNav += amountToReserve;
+        uint256 amountToReserve = (amount * (1e18 - retentionBps)) / 1e18;
+        if (!isJrt && insuranceAmount > 0) {
+            // Retain the whole Senior fee while a claim is open: reserve cannot hold insurance backing.
+            amountToReserve = 0;
+        }
         if (isJrt) {
             jrtBaseNav -= amountToReserve;
-        } else {
-            srtBaseNav -= amountToReserve;
+        } else if (amountToReserve > 0) {
+            uint256 seniorOut = amountToReserve;
+            if (valuationPrice < 1e18) {
+                // The fee is priced in effective NAV; consume its backing just like a Senior exit.
+                uint256 juniorOut;
+                (juniorOut, seniorOut,) = _splitValuationWithdrawal(amountToReserve);
+                jrtBaseNav -= juniorOut;
+            }
+            srtBaseNav -= seniorOut;
         }
+        reserveNav += amountToReserve;
         emit FeeAccrued(isJrt, amountToReserve, amount - amountToReserve);
     }
 
@@ -533,21 +587,20 @@ contract Accounting is IAccounting, CDOComponent {
     ) {
         insuranceAmountT1 = insuranceAmountT0;
 
-        if (jrtNavT0 == 0 && srtNavT0 == 0 && navT1 > 0) {
-            // No deposits yet, however Strategy reports gain, move all to reserve; keep accrued
-            // underwriter fee. Underwriter fee is capped to the remaining assets: after a wipeout that left assets
-            // below the accrued underwriter fee, the bucket absorbs the shortfall instead of underflowing.
-            uint256 underwriterFeeKept = Math.min(navT1, underwriterFeeNavT0);
-            return (0, 0, navT1 - underwriterFeeKept, underwriterFeeKept, insuranceAmountT0);
+        if (jrtNavT0 == 0 && srtNavT0 == 0 && navT1 >= navT0) {
+            // Recovery repays realized claims before excess assets become reserve.
+            uint256 realizedClaim = Math.saturatingSub(insuranceAmountT0, srtInsuranceFundNav);
+            insuranceAmountT1 = insuranceAmountT0 - Math.min(navT1 - navT0, realizedClaim);
+            // Preserve insurance backing even when both tranches are empty.
+            uint256 totalNav = navT1 + insuranceAmountT1;
+            underwriterFeeNavT1 = Math.min(totalNav, underwriterFeeNavT0);
+            return (0, 0, totalNav - underwriterFeeNavT1, underwriterFeeNavT1, insuranceAmountT1);
         }
+        // Further losses follow the normal waterfall.
         int256 gain_dT = int256(navT1) - int256(navT0);
 
         if (gain_dT < 0) {
-            // Loss waterfall: Jrt absorbs first (down to its dust floor), then the reserve. Only the
-            // remaining Senior-bound loss is requested from the coverage pool: Srt is held whole and
-            // the covered amount is booked to insuranceAmount (the compensation owed for the Senior
-            // loss that would otherwise land on the tranches), settled later. The underwriter fee bucket
-            // never absorbs losses.
+            // Loss waterfall: Junior -> reserve -> insurance -> accrued underwriter fees -> Senior.
             uint256 loss = uint256(-gain_dT);
 
             uint256 jrtLoss = Math.min(
@@ -559,13 +612,17 @@ contract Accounting is IAccounting, CDOComponent {
             uint256 reserveLoss = Math.min(reserveNavT0, loss);
 
             loss -= reserveLoss;
-
-            // Coverage absorbs the Senior-bound remainder so Srt stays whole.
+            // Policy: insurance covers the full remainder after Junior and reserve, including
+            // accrued underwriter fees and protected Junior dust, even when no Senior remains.
             uint256 covered = _requestInsurance(loss);
             loss -= covered;
 
+            uint256 feeLoss = Math.min(underwriterFeeNavT0, loss);
+            underwriterFeeNavT0 -= feeLoss;
+            loss -= feeLoss;
+
             uint256 srtLoss = Math.min(srtNavT0, loss);
-            // The market is considered abandoned if losses would consume the protected dust NAV
+            // The market is considered abandoned if losses would consume the protected dust NAV.
             require(srtLoss == loss, "NavBelowMinimum");
 
             jrtNavT0 -= jrtLoss;
@@ -576,10 +633,10 @@ contract Accounting is IAccounting, CDOComponent {
         }
         uint256 gain_dTAbs = uint256(gain_dT);
 
-        // A gain first unwinds any outstanding insurance claim (recovery of a previously covered
-        // loss) before it is distributed to the reserve, underwriter fee and tranches.
+        // Gains repay only NAV-loss claims; valuation claims unwind with their credit through price updates.
         if (gain_dTAbs > 0 && insuranceAmountT1 > 0) {
-            uint256 unwind = Math.min(gain_dTAbs, insuranceAmountT1);
+            uint256 realizedClaim = Math.saturatingSub(insuranceAmountT1, srtInsuranceFundNav);
+            uint256 unwind = Math.min(gain_dTAbs, realizedClaim);
             insuranceAmountT1 -= unwind;
             gain_dTAbs -= unwind;
         }
@@ -589,7 +646,7 @@ contract Accounting is IAccounting, CDOComponent {
         // #1 Final new reserve
         uint256 reserve_dT = 0;
         if (navT1 > feeWatermarkNav && reserveBps > 0) {
-            uint256 feeableGain = navT1 - feeWatermarkNav;
+            uint256 feeableGain = Math.min(gain_dTAbs, navT1 - feeWatermarkNav);
             reserve_dT = feeableGain * reserveBps / PERCENTAGE_100;
             gain_dTAbs -= reserve_dT;
         }
@@ -619,6 +676,12 @@ contract Accounting is IAccounting, CDOComponent {
             uint256(srtGainTarget),
             Math.saturatingSub(jrtNavT1, ONE_ASSET)
         );
+        if (valuationPrice < 1e18 && srtGainTargetAbs > 0) {
+            // Junior must fund both the gain and its de-peg protection.
+            (uint256 jrtEffective,) = calcEffectiveNav(jrtNavT1, srtNavT0);
+            uint256 maxProtectedGain = Math.mulDiv(Math.saturatingSub(jrtEffective, ONE_ASSET), valuationPrice, 1e18);
+            srtGainTargetAbs = Math.min(srtGainTargetAbs, maxProtectedGain);
+        }
 
         uint256 underwriterFee_dT = 0;
         if (srtGainTargetAbs > 0 && underwriterFeeBps > 0) {
@@ -651,7 +714,18 @@ contract Accounting is IAccounting, CDOComponent {
         return insurancePool.request(address(cdo), loss);
     }
 
-    function updateAccountingInner (uint256 navT1) internal {
+    function updateAccountingInner(uint256 navT1) internal {
+        checkpointAccountingInner(navT1);
+        // Realized losses can consume Junior NAV backing Senior's de-peg protection.
+        // Cover any resulting valuation shortfall after checkpointing.
+        if (valuationPrice < 1e18) {
+            _coverValuationLoss(valuationPrice);
+        }
+    }
+
+    /// @dev Checkpoints PnL without topping up valuation coverage.
+    ///      Keeping coverage separate lets valuation setters apply the new price first.
+    function checkpointAccountingInner(uint256 navT1) internal {
         uint256 insuranceAmountT0 = insuranceAmount;
         (
             uint256 jrtNavT1,
@@ -665,11 +739,23 @@ contract Accounting is IAccounting, CDOComponent {
             feeWatermarkNav = navT1;
         }
         nav = navT1;
+        // Require a decrease to the floor or below so an empty market does not suspend fees.
+        if (jrtNavT1 <= ONE_ASSET && jrtNavT1 < jrtBaseNav) {
+            _disablePerformanceFee();
+            _disableFeeReserveAccrual();
+        }
+        if (valuationPrice < 1e18) {
+            _scaleSrtFund(srtBaseNav, srtNavT1);
+        }
         jrtBaseNav = jrtNavT1;
         srtBaseNav = srtNavT1;
         reserveNav = reserveNavT1;
         underwriterFeeNav = underwriterFeeNavT1;
-        insuranceAmount = insuranceAmountT1;
+        if (insuranceAmountT1 < insuranceAmountT0) {
+            insuranceAmount = insuranceAmountT1;
+            // Sync only decreases; increases are tracked by coverAndSlash via _slashNewClaim below.
+            _syncInsuranceClaim();
+        }
 
         if (insuranceAmountT1 > insuranceAmountT0) {
             uint256 newClaim = insuranceAmountT1 - insuranceAmountT0;
@@ -677,13 +763,23 @@ contract Accounting is IAccounting, CDOComponent {
             // insuranceAmountT1 is capped by insurancePool.request(), so coverAndSlash()
             // must cover the full new claim in the same transaction.
             require(covered == newClaim, "CoverageUnderfunded");
+            insuranceAmount = insuranceAmountT1;
             emit InsuranceClaimed(covered, insuranceAmount);
         }
     }
 
-    /// @notice Synchronously slashes freshly-booked coverage in the same transaction it is claimed.
+    /// @dev Cap the middleware's already-slashed claim counter to the reduced insuranceAmount.
+    ///      This updates bookkeeping only; it does not move or return slashed collateral.
+    ///      Sync before any later claim increase; reusable funded surplus is accounted for separately.
+    function _syncInsuranceClaim() internal {
+        if (address(insurancePool) != address(0)) {
+            insurancePool.syncInsuranceClaim(address(cdo));
+        }
+    }
+
+    /// @notice Secures coverage before storing the new insurance claim.
     /// @dev The preview in `calculateNAVSplit` (via `request()`) sized `newClaim` within the current
-    ///      slashable stake, and this runs in the same tx, so the pool must cover it in full.
+    ///      available coverage, and this runs in the same tx, so the pool must cover it in full.
     function _slashNewClaim (uint256 newClaim) internal returns (uint256 covered) {
         if (address(insurancePool) == address(0)) {
             return newClaim;
@@ -828,10 +924,11 @@ contract Accounting is IAccounting, CDOComponent {
         updateAccountingInner(cdo.totalStrategyAssets());
         if (address(riskPremiumModel_) != address(0)) {
             UD60x18 risk = riskPremiumModel_.riskPremium(UD60x18.wrap(1e18));
-            require(risk.unwrap() < PERCENTAGE_100, ">=100%");
+            require(risk.unwrap() <= PERCENTAGE_100, ">100%");
         }
         riskPremiumModel = riskPremiumModel_;
         emit RiskModelChanged(address(riskPremiumModel_));
+        updateAprSrt(aprTarget, aprBase);
     }
 
     /// @notice Sets the APR feed contract for fetching APR target and APR base.
@@ -876,7 +973,7 @@ contract Accounting is IAccounting, CDOComponent {
 
     /// @notice Sets the portion of fees from each tranche that is returned to its TVL. The remainder goes to the reserve.
     /// @param jrtRetentionBps The percentage of junior fees that is retained by the junior tranche TVL.
-    /// @param srtRetentionBps The percentage of junior fees that is retained by the senior tranche TVL.
+    /// @param srtRetentionBps The percentage of senior fees that is retained by the senior tranche TVL.
     function setFeeRetentionBps (uint256 jrtRetentionBps, uint256 srtRetentionBps) external onlyOwner {
         require(jrtRetentionBps <= PERCENTAGE_100, "InvalidJrtRetention");
         require(srtRetentionBps <= PERCENTAGE_100, "InvalidSrtRetention");
@@ -902,12 +999,37 @@ contract Accounting is IAccounting, CDOComponent {
         emit MinimumJrtSrtRatioBufferChanged(ratio);
     }
 
+    /// @dev Suspends performance fees after a loss; only setReserveBps can re-enable them.
+    function _disablePerformanceFee() internal {
+        if (reserveBps == 0) {
+            return;
+        }
+        reserveBps = 0;
+        emit ReservePercentageChanged(0);
+    }
+
+    /// @dev Retain all tranche fees after a depeg or Junior depletion; only setFeeRetentionBps can restore reserve accrual.
+    function _disableFeeReserveAccrual() internal {
+        if (feeJrtRetentionBps == PERCENTAGE_100 && feeSrtRetentionBps == PERCENTAGE_100) {
+            return;
+        }
+        feeJrtRetentionBps = PERCENTAGE_100;
+        feeSrtRetentionBps = PERCENTAGE_100;
+        emit FeeRetentionChanged(PERCENTAGE_100, PERCENTAGE_100);
+    }
+
     /// @notice Sets the valuation price for the base asset.
     function setValuationPrice (uint128 price) external onlyCDO returns (bool){
         bool isValuationLossPeriod = valuationPrice < 1e18;
         bool valuationLossEntered = isValuationLossPeriod == false && price < 1e18;
         // Allow the valuation price in range 0.0001-1
         require(0.0001e18 <= price && price <= 1e18, "InvalidValuationPrice");
+        // Settle pending PnL first, without slashing valuation coverage at the old price.
+        checkpointAccountingInner(cdo.totalStrategyAssets());
+        if (price < 1e18) {
+            _disablePerformanceFee();
+            _disableFeeReserveAccrual();
+        }
         _resyncSrtFundNav(price);
         valuationPrice = price;
         valuationUpdatedAt = uint64(block.timestamp);
@@ -950,7 +1072,7 @@ contract Accounting is IAccounting, CDOComponent {
         }
         uint256 srtPrincipal = Math.saturatingSub(srtBaseNav, srtInsuranceFundNav);
         uint256 extraNeeded = Math.saturatingSub(Math.mulDiv(srtPrincipal, 1e18, price), srtBaseNav);
-        extraNeeded = Math.saturatingSub(extraNeeded, srtFundNav);
+        extraNeeded = Math.saturatingSub(extraNeeded, _cappedSrtFundNav(price));
         uint256 juniorAvailable = Math.saturatingSub(jrtBaseNav, ONE_ASSET);
         return Math.saturatingSub(extraNeeded, juniorAvailable);
     }
@@ -962,28 +1084,42 @@ contract Accounting is IAccounting, CDOComponent {
         emit ValuationGracePeriodChanged(period);
     }
 
+    /// @dev Write down self-funding only when fees or realized losses reduce Senior principal.
+    ///      Valuation insurance credit is compensation, not principal; exclude it from the ratio.
+    function _scaleSrtFund(uint256 seniorBefore, uint256 seniorAfter) internal {
+        if (seniorAfter >= seniorBefore || (srtFundedGrossNav == 0 && srtFundNav == 0)) {
+            return;
+        }
+        uint256 principalBefore = Math.saturatingSub(seniorBefore, srtInsuranceFundNav);
+        uint256 principalAfter = Math.saturatingSub(seniorAfter, srtInsuranceFundNav);
+        if (principalBefore == 0) {
+            return;
+        }
+        srtFundedGrossNav = Math.mulDiv(srtFundedGrossNav, principalAfter, principalBefore);
+        srtFundNav = Math.mulDiv(srtFundNav, principalAfter, principalBefore);
+    }
+
     function _trackSrtFundNavIn(uint256 amount) internal returns (uint256 srtFundAmountIn) {
         if (amount == 0 || valuationPrice == 1e18) {
             return 0;
         }
-        srtFundAmountIn = Math.mulDiv(amount, 1e18 - valuationPrice, valuationPrice);
+        srtFundAmountIn = Math.mulDiv(amount, 1e18 - valuationPrice, 1e18);
         srtFundedGrossNav += amount;
     }
 
+    /// @dev Entry self-funding usable at this price, without erasing it on partial recovery.
+    function _cappedSrtFundNav(uint256 price) internal view returns (uint256) {
+        if (price >= 1e18) return 0;
+        return Math.min(Math.mulDiv(srtFundNav, 1e18, price), Math.mulDiv(srtFundedGrossNav, 1e18 - price, price));
+    }
+
     function _resyncSrtFundNav(uint128 price) internal {
-        _resyncInsuranceFundNav(price);
-        uint256 fundedGrossNav = srtFundedGrossNav;
-        if (fundedGrossNav == 0) {
-            return;
-        }
-        if (price == 1e18) {
+        if (price == 1e18 && srtFundedGrossNav > 0) {
             srtFundedGrossNav = 0;
             srtFundNav = 0;
-            return;
         }
-        // Senior deposits self-fund only the valuation loss that existed at deposit time.
-        // On further de-peg, Junior still covers the additional Senior loss.
-        srtFundNav = Math.min(srtFundNav, Math.mulDiv(fundedGrossNav, 1e18 - price, price));
+        // Retain entry self-funding through partial recovery; cap it only when sizing coverage.
+        _resyncInsuranceFundNav(price);
     }
 
     /// @notice On re-peg the Senior valuation shortfall shrinks; unwind the Symbiotic-covered part and
@@ -998,10 +1134,17 @@ contract Accounting is IAccounting, CDOComponent {
         uint256 stillNeeded = 0;
         if (price < 1e18) {
             uint256 srtPrincipal = Math.saturatingSub(srtBaseNav, fund);
-            uint256 extraNeeded = Math.saturatingSub(Math.mulDiv(srtPrincipal, 1e18, price), srtBaseNav);
-            extraNeeded = Math.saturatingSub(extraNeeded, srtFundNav);
-            stillNeeded = Math.saturatingSub(extraNeeded, Math.saturatingSub(jrtBaseNav, ONE_ASSET));
-            stillNeeded = Math.min(stillNeeded, fund);
+            // Total coverage needed, before deducting existing insurance.
+            uint256 insuranceNeeded = Math.saturatingSub(
+                Math.mulDiv(srtPrincipal, 1e18, price),
+                srtPrincipal
+            );
+            insuranceNeeded = Math.saturatingSub(insuranceNeeded, _cappedSrtFundNav(price));
+            insuranceNeeded = Math.saturatingSub(
+                insuranceNeeded,
+                Math.saturatingSub(jrtBaseNav, ONE_ASSET)
+            );
+            stillNeeded = Math.min(insuranceNeeded, fund);
         }
         if (fund > stillNeeded) {
             uint256 unwound = Math.min(fund - stillNeeded, insuranceAmount);
@@ -1010,6 +1153,7 @@ contract Accounting is IAccounting, CDOComponent {
             // the same amount, so nav is untouched and the identity still holds. The collateral
             // already slashed stays in the insurance vault rather than being credited to a tranche.
             insuranceAmount -= unwound;
+            _syncInsuranceClaim();
             srtBaseNav -= unwound;
         }
     }
@@ -1022,7 +1166,7 @@ contract Accounting is IAccounting, CDOComponent {
         // principal: exclude it when sizing how many tokens Senior needs to be whole at this price.
         uint256 srtPrincipal = Math.saturatingSub(srtFact, srtInsuranceFundNav);
         uint256 extraNeeded = Math.saturatingSub(Math.mulDiv(srtPrincipal, 1e18, valuationPrice), srtFact);
-        extraNeeded = Math.saturatingSub(extraNeeded, srtFundNav);
+        extraNeeded = Math.saturatingSub(extraNeeded, _cappedSrtFundNav(valuationPrice));
         uint256 extraTaken = Math.min(
             Math.saturatingSub(jrtFact, ONE_ASSET),
             extraNeeded

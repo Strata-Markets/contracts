@@ -23,6 +23,7 @@ import { IAccounting } from "./interfaces/IAccounting.sol";
 import { ISharesCooldown } from "./interfaces/cooldown/ISharesCooldown.sol";
 import { IInsuranceMiddleware } from "./symbiotic/interfaces/IInsuranceMiddleware.sol";
 import { IInsuranceVault } from "./symbiotic/interfaces/IInsuranceVault.sol";
+import { IStrataAccounting } from "./symbiotic/interfaces/IStrataAccounting.sol";
 import { RoundingGuard } from "./utils/RoundingGuard.sol";
 
 
@@ -67,7 +68,9 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
     /// @dev Withdrawal fees for the Senior Tranche
     uint256 public exitFeeSrt;
 
-    ISharesCooldown public sharesCooldown;
+    ISharesCooldown immutable public sharesCooldown;
+    /// @dev Preserves the former sharesCooldown storage slot for proxy upgrades
+    ISharesCooldown private sharesCooldown__;
 
     /// @dev The Symbiotic insurance middleware receiving underwriter fee payments
     IInsuranceMiddleware public insuranceMiddleware;
@@ -84,6 +87,7 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
     ///      redeeming Senior its covered slice. Never part of the strategy, so never part of nav.
     IInsuranceVault public insuranceVault;
 
+    /// @dev Supports only base assets with <= 18 decimals.
     uint256 public immutable baseAssetDecimals;
 
     event DepositsStateChanged(address indexed tranche, bool enabled);
@@ -97,10 +101,10 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
     event UnderwriterFeePercentageChanged(uint256 fee);
     event InsuranceClaimFunded(address token, uint256 amount, uint256 baseAssets);
     event TreasurySet(address treasury);
-    event ShortfallPaused();
     event JrtShortfallPausePriceSet(uint256 pricePerShare);
     event ExitFeesSet(uint256 jrt, uint256 srt);
-    event SharesCooldownSet(address sharesCooldown);
+
+    error Shortfall(uint256 jrtPrice);
 
 
     /// @notice Restricts function access to only the junior (JRT) or senior (SRT) tranche contracts
@@ -111,8 +115,9 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         _;
     }
 
-    constructor (IERC20Metadata baseAsset) {
+    constructor (IERC20Metadata baseAsset, ISharesCooldown sharesCooldown_) {
         baseAssetDecimals = baseAsset.decimals();
+        sharesCooldown = sharesCooldown_;
     }
 
     function initialize(
@@ -214,13 +219,18 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         return calculatePricePerShare(assets, supply, baseAssetDecimals);
     }
 
-    function maxDeposit(address tranche) external view returns (uint256) {
+    function maxDeposit(address tranche) public view returns (uint256) {
         bool isJrt_ = isJrt(tranche);
         bool isDepositEnabled = isJrt_ ? actionsJrt.isDepositEnabled : actionsSrt.isDepositEnabled;
         if (isDepositEnabled == false) {
             return 0;
         }
         return accounting.maxDeposit(isJrt_);
+    }
+
+    /// @notice Returns the deposit limit in base assets for the requested token route.
+    function maxDeposit(address tranche, address token) external view returns (uint256) {
+        return Math.min(maxDeposit(tranche), strategy.maxDeposit(tranche, token, 0));
     }
     function maxWithdraw(address tranche) external view returns (uint256) {
         return maxWithdraw(tranche, address(0));
@@ -234,6 +244,12 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         }
         bool ownerIsSharesCooldown = owner != address(0) && owner == address(sharesCooldown);
         return accounting.maxWithdraw(isJrt_, ownerIsSharesCooldown);
+    }
+
+    /// @notice Returns the withdrawal limit in base assets for the requested token route.
+    /// @dev Conservatively caps the whole exit by strategy capacity, without adding insurance coverage.
+    function maxWithdraw(address tranche, address owner, address token) external view returns (uint256) {
+        return Math.min(maxWithdraw(tranche, owner), strategy.maxWithdraw(tranche, token, 0));
     }
 
     /// @notice Determines the exit mode and associated parameters for a withdrawal from a specific tranche.
@@ -278,16 +294,24 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
     /// @notice Returns tranche NAVs excluding assets locked in the shares cooldown (silo).
     /// @dev Reads accounting totals and subtracts locked assets to compute available TVLs and coverage.
     function totalAssetsUnlocked() public view returns (uint256 jrtNav, uint256 srtNav) {
-        // Saved Junior and Senior TVLs (not projected).
+        // Use the same stored effective NAV for totals and locked shares.
         (jrtNav, srtNav, ) = accounting.totalAssetsT0();
 
-        // Potentially projected Junior and Senior assets.
-        uint256 jrtNavLocked = jrtVault.convertToAssets(jrtVault.balanceOf(address(sharesCooldown)));
-        uint256 srtNavLocked = srtVault.convertToAssets(srtVault.balanceOf(address(sharesCooldown)));
+        // Value silo shares pro rata without fetching a different live NAV.
+        uint256 jrtNavLocked = _lockedSharesValue(jrtVault, jrtNav);
+        uint256 srtNavLocked = _lockedSharesValue(srtVault, srtNav);
 
         jrtNav = jrtNav > jrtNavLocked ? jrtNav - jrtNavLocked : 0;
         srtNav = srtNav > srtNavLocked ? srtNav - srtNavLocked : 0;
         return (jrtNav, srtNav);
+    }
+
+    function _lockedSharesValue(ITranche vault, uint256 trancheNav) internal view returns (uint256) {
+        uint256 supply = vault.totalSupply();
+        if (supply == 0) {
+            return 0;
+        }
+        return Math.mulDiv(trancheNav, vault.balanceOf(address(sharesCooldown)), supply);
     }
 
     /// @notice Returns the coverage ratio using available TVLs (assets not locked in the silo).
@@ -336,7 +360,7 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         uint256 jrtAssetsIn = isJrt_ ? baseAssetsNet : 0;
         uint256 srtAssetsIn = isJrt_ ? 0             : baseAssetsNet;
         accounting.updateBalanceFlow(jrtAssetsIn, 0, srtAssetsIn, 0);
-        shortfallPauser();
+        shortfallCheck(isJrt_, true);
     }
 
     function withdraw(address tranche, address token, uint256 tokenAmount, uint256 baseAssets, address sender, address receiver, bytes memory strategyOptions) external onlyTranche nonReentrant {
@@ -347,9 +371,6 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         bool enabled = isJrt_ ? actionsJrt.isWithdrawEnabled : actionsSrt.isWithdrawEnabled;
         if (!enabled) {
             revert WithdrawalsDisabled(tranche);
-        }
-        if (baseAssets > strategy.maxWithdraw(tranche, token, tokenAmount)) {
-            revert WithdrawalRejectedByStrategy(tranche, token);
         }
         bool isSharesLockup = sender == address(sharesCooldown);
         if (baseAssets > accounting.maxWithdraw(isJrt_, isSharesLockup)) {
@@ -375,23 +396,28 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
             }
             // Revert here if funds are not yet in the insurance fund
             insuranceVault.payCoverage(_baseToCoverage(insuranceBaseOut), receiver);
+            // Quote only the strategy remainder; insurance pays the covered portion separately.
+            tokenAmount = strategy.convertToTokens(token, baseAssetsFromStrategy, Math.Rounding.Floor);
         }
 
         if (baseAssetsFromStrategy > 0) {
+            // Insurance pays separately; check the strategy limit against its re-quoted remainder.
+            if (baseAssetsFromStrategy > strategy.maxWithdraw(tranche, token, tokenAmount)) {
+                revert WithdrawalRejectedByStrategy(tranche, token);
+            }
             if (strategyOptions.length == 0) {
                 strategy.withdraw(tranche, token, tokenAmount, baseAssetsFromStrategy, sender, receiver, shouldSkipCooldown);
             } else {
                 strategy.withdraw(tranche, token, tokenAmount, baseAssetsFromStrategy, sender, receiver, shouldSkipCooldown, strategyOptions);
             }
         }
-        shortfallPauser();
+        shortfallCheck(isJrt_, false);
     }
 
     /// @notice Lets a tranche refresh APRs after NAV-affecting events (e.g., fee accrual in burnSharesAsFee).
     /// @dev updates use current NAVs as a zero flow delta.
     function updateBalanceFlow() external onlyTranche {
         accounting.updateBalanceFlow(0, 0, 0, 0);
-        shortfallPauser();
     }
 
     /// @notice Initiates a cooldown period for share redemption by transferring shares to the cooldown contract.
@@ -500,8 +526,9 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
     /// @param token The token to pay the underwriter fee in
     function payUnderwriterFee (address token) external onlyRole(RESERVE_MANAGER_ROLE) {
         address receiver = _underwriterFeeReceiver();
-        // The full accrued underwriter fee bucket, in base assets
-        uint256 baseAssets = accounting.totalUnderwriterFeeNav();
+        accounting.updateAccounting();
+        // Pay only fees backed by settled strategy assets; the unpaid remainder stays in the bucket.
+        uint256 baseAssets = Math.min(accounting.totalUnderwriterFeeNav(), accounting.nav());
         if (baseAssets == 0) {
             revert ZeroAmount();
         }
@@ -541,7 +568,8 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
     ///      usually the impaired asset, so buying back into it would expose Senior to a further drop.
     ///      The outstanding `insuranceAmount` is therefore left open and settles by paying redeeming
     ///      Seniors their covered slice from the vault. The caller MUST approve this contract for
-    ///      `amount` of `token` beforehand.
+    ///      `amount` of `token` beforehand. Each funding call finalizes the entire pending slash batch;
+    ///      the operator must account for all its proceeds, including swap losses, before funding.
     /// @param token The coverage token the uniBTC was swapped into (e.g. USDC).
     /// @param amount The funded amount, in `token` units.
     function fundInsuranceClaim (address token, uint256 amount) external onlyRole(RESERVE_MANAGER_ROLE) nonReentrant {
@@ -554,10 +582,23 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         // Straight from the multisig into the vault, so only this contract needs an approval.
         SafeERC20.safeTransferFrom(IERC20(token), msg.sender, address(insuranceVault), amount);
         insuranceVault.recordFunding(token, amount);
-        // The middleware tracks the in-flight claim in base assets, so value the proceeds there too.
+        // Report funded value in base assets; confirmation clears the entire pending collateral batch.
         uint256 baseAssets = _coverageToBase(amount);
         insuranceMiddleware.confirmInsuranceClaimFunding(address(this), baseAssets);
         emit InsuranceClaimFunded(token, amount, baseAssets);
+    }
+
+    /// @notice Absorbs an unrecoverable insurance funding shortfall with accrued fees, then Senior principal.
+    /// @dev Checkpoints accounting and sizes the loss using current vault funding and valuation credit.
+    ///      The operator must finalize available slash proceeds and confirm that further funding is unavailable.
+    /// @param maxPrincipalLoss Maximum accepted Senior principal loss, excluding fee losses and valuation-credit unwind.
+    /// @return amount Principal loss recognized; zero if no principal loss is needed.
+    function writeDownInsuranceClaim(uint256 maxPrincipalLoss) external onlyRole(RESERVE_MANAGER_ROLE) nonReentrant returns (uint256 amount) {
+        if (address(insuranceVault) == address(0)) {
+            revert ZeroAddress();
+        }
+        accounting.updateAccounting();
+        return accounting.writeDownInsuranceClaim(_coverageToBase(insuranceVault.fundedCoverage()), maxPrincipalLoss);
     }
 
     /// @notice Converts a base-asset amount into coverage-token units at the current valuation price.
@@ -583,9 +624,21 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         IInsuranceMiddleware insuranceMiddleware_,
         IInsuranceVault insuranceVault_
     ) external onlyOwner {
+        // Stop future fees before disconnecting coverage; checkpoint using the old configuration.
+        // Already accrued underwriter fees remain booked.
+        if (address(insuranceMiddleware_) == address(0) && accounting.underwriterFeeBps() != 0) {
+            accounting.setUnderwriterFeeBps(0);
+            emit UnderwriterFeePercentageChanged(0);
+        }
+        // Checkpoint through the old pool while the CDO still exposes the old vault and middleware.
+        accounting.setInsurancePool(insuranceMiddleware_);
+        require(
+            IStrataAccounting(address(accounting)).insuranceAmount() == 0 &&
+            (address(insuranceVault) == address(0) || insuranceVault.fundedCoverage() == 0),
+            "OpenInsuranceObligations"
+        );
         insuranceMiddleware = insuranceMiddleware_;
         insuranceVault = insuranceVault_;
-        accounting.setInsurancePool(insuranceMiddleware_);
         emit InsuranceConfigSet(address(insuranceMiddleware_), address(insuranceVault_));
     }
 
@@ -649,19 +702,14 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         emit ExitFeesSet(feeJrt, feeSrt);
     }
 
-    /// @notice Sets the JRT shortfall price to automatically pause the deposits, when the price falls below this price
+    /// @notice Sets the Junior PPS threshold enforced after deposits and Junior withdrawals.
     function setJrtShortfallPausePrice (uint256 jrtShortfallPausePrice_) external onlyRole(PAUSER_ROLE) {
-        // If the shortfall pause price is above current price, deposits must be paused manually by the Pauser
-        require(jrtShortfallPausePrice_ <= pricePerShare(address(jrtVault)), "ShortfallPriceTooLarge");
+        // Validate against the same stored price as shortfallCheck, which rejects equality.
+        (uint256 jrtNav,,) = accounting.totalAssetsT0();
+        uint256 jrtPrice = calculatePricePerShare(jrtNav, jrtVault.totalSupply(), baseAssetDecimals);
+        require(jrtShortfallPausePrice_ < jrtPrice, "ShortfallPriceTooLarge");
         jrtShortfallPausePrice = jrtShortfallPausePrice_;
         emit JrtShortfallPausePriceSet(jrtShortfallPausePrice_);
-    }
-
-    /// @notice Sets the shares cooldown contract address
-    /// @param sharesCooldown_ The new shares cooldown contract address
-    function setSharesCooldown (ISharesCooldown sharesCooldown_) external onlyOwner {
-        sharesCooldown = sharesCooldown_;
-        emit SharesCooldownSet(address(sharesCooldown_));
     }
 
     /// @notice Updates the valuation price and pauses activities if valuation loss is detected
@@ -677,16 +725,16 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         }
     }
 
-
-    function shortfallPauser () internal {
+    /// @dev Requires Junior PPS to remain above the shortfall threshold after deposits and Junior withdrawals.
+    function shortfallCheck (bool isJrt_, bool isDeposit_) internal view {
+        if (!isJrt_ && !isDeposit_) {
+            // Senior withdrawals remain allowed regardless of Junior PPS.
+            return;
+        }
         (uint256 jrtNav,,) = accounting.totalAssetsT0();
         uint256 jrtPrice = calculatePricePerShare(jrtNav, jrtVault.totalSupply(), baseAssetDecimals);
         if (jrtPrice <= jrtShortfallPausePrice) {
-            actionsJrt.isDepositEnabled = false;
-            actionsSrt.isDepositEnabled = false;
-            emit DepositsStateChanged(address(jrtVault), false);
-            emit DepositsStateChanged(address(srtVault), false);
-            emit ShortfallPaused();
+            revert Shortfall(jrtPrice);
         }
     }
 

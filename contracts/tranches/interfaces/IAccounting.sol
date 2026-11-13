@@ -3,9 +3,13 @@ pragma solidity ^0.8.28;
 
 import { ICDOComponent } from "./ICDOComponent.sol";
 import { IAprPairFeedListener } from "./IAprPairFeed.sol";
+import { IAccountingState } from "./IAccountingState.sol";
 import {IInsurancePool} from "../symbiotic/interfaces/IInsurancePool.sol";
 
-interface IAccounting is ICDOComponent, IAprPairFeedListener {
+interface IAccounting is ICDOComponent, IAprPairFeedListener, IAccountingState {
+
+    event InsuranceClaimWrittenDown(uint256 amount);
+    event UnderwriterFeeWrittenDown(uint256 amount);
 
     event ValuationPriceChanged(uint256 valuationPrice);
     event ValuationGracePeriodChanged(uint64 period);
@@ -20,6 +24,8 @@ interface IAccounting is ICDOComponent, IAprPairFeedListener {
     );
 
     function updateAccounting () external;
+    /// @dev CDO checkpoints first; accounting sizes the write-down against funding within the loss limit.
+    function writeDownInsuranceClaim(uint256 fundedBase, uint256 maxPrincipalLoss) external returns (uint256 amount);
     function updateBalanceFlow (
         uint256 jrtAssetsIn,
         uint256 jrtAssetsOut,
@@ -38,7 +44,6 @@ interface IAccounting is ICDOComponent, IAprPairFeedListener {
     );
     function totalReserve () external view returns (uint256);
     function totalUnderwriterFeeNav () external view returns (uint256);
-    function valuationPrice () external view returns (uint128);
     function reduceReserve (uint256 amount, uint256 jrtAmountIn, uint256 srtAmountIn) external;
     function reduceUnderwriterFee (uint256 amount) external;
     function accrueFee(bool isJrt, uint256 amount) external;

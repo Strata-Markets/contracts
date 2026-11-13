@@ -94,14 +94,21 @@ function totalAssetsSnapshot(
 );
 ```
 
-The default strategy implementation SHOULD derive:
+The default strategy implementation derives:
 
 ```text
 navMTM     = totalAssets()
 navMTMTimestamp = block.timestamp
 navT1      = totalAssets(latestNav, timestamp)
+if (timestamp >= navMTMTimestamp) {
+    navT1 = navMTM
+}
 navT1Timestamp  = navMTM != navT1 ? timestamp : navMTMTimestamp
 ```
+
+When the supplied accounting anchor is at or after the current block timestamp, both observations use fresh NAV. This makes same-block gains and losses reconcilable rather than hiding them behind the previous settled value.
+
+This default is for strategies that return either the supplied accounting NAV or fresh NAV. A strategy with independently finalized epochs MUST override it to report the actual settled observation time; it must not assign the old accounting anchor to a newly finalized historical NAV.
 
 The strategy is responsible for notifying accounting about both:
 
@@ -208,7 +215,13 @@ On `updateAccounting()`, `MTMAccounting` MUST read:
 (navT1, navT1Timestamp, navMTM, navMTMTimestamp) = cdo.totalStrategyAssetsSnapshot(nav, navAnchor)
 ```
 
-Where `navAnchor` MUST be `lastReconciliation`.
+The anchor follows the configured accounting mode:
+
+```text
+navAnchor = useNavAtReconciliation ? lastReconciliation : navTimestamp
+```
+
+`useMTMProjection` requires `useNavAtReconciliation`, so MTM projection markets always use `lastReconciliation`. APR-projection markets may use either supported anchor mode.
 
 The accounting path is:
 
@@ -217,10 +230,16 @@ The accounting path is:
    ```text
    isReconciliation = navT1 != navT0
    ```
-3. If reconciliation occurs and `navMTMTimestamp > navT1Timestamp`, accrue and reconcile at `navT1Timestamp`.
-4. If no reconciliation occurs and `useMTMProjection` is enabled, project using `navMTM`.
-5. If no reconciliation occurs and `useMTMProjection` is disabled, fall back to APR-indexed DYS projection.
-6. If reconciliation occurred and a newer MTM snapshot exists after `navT1Timestamp`, apply the MTM projection as a second step after the settled reconciliation state.
+3. Select the accounting timestamp:
+   ```text
+   hasMTMAfterReconciliation = isReconciliation && navMTMTimestamp > navT1Timestamp
+   timestamp = hasMTMAfterReconciliation ? navT1Timestamp : block.timestamp
+   ```
+   Snapshot validation MUST check this effective timestamp against `lastAccrual`. A newer snapshot timestamp alone does not trigger reconciliation when settled NAV is unchanged.
+4. If reconciliation occurs, accrue and reconcile at the selected timestamp. Otherwise, apply the configured projection: MTM allocation using `navMTM` when `useMTMProjection` is enabled, or APR-indexed DYS projection when it is disabled.
+5. If `hasMTMAfterReconciliation`, run a second pass from the newly reconciled state through `block.timestamp`. The second pass uses the same mode dispatch: MTM projection when enabled, otherwise APR projection. `navMTMTimestamp` identifies the live observation; it does not replace `block.timestamp` as the second pass's accrual endpoint.
+
+Live NAV previews that simulate both passes MUST carry the first pass's resulting balances and refreshed checkpoints into the second pass, including asset-time resets, projection and benchmark state, applicable target indexes, rate checkpoints, fee state and floor state. They must not reuse the pre-reconciliation checkpoints.
 
 Reconciliation MUST update stored settled state:
 
@@ -253,6 +272,7 @@ jrtProjected = navMTM - srtProjected - projectedReserveFee
 Where:
 
 - Senior gain is based on DYS exposure through asset-time.
+- The allocation risk premium uses tranche NAVs after unwinding projection, so an MTM split cannot change its own premium on the next checkpoint. APR updates still use the current tranche ratio.
 - Senior projected PnL MUST be tracked as the current embedded projection, not accumulated repeatedly across multiple MTM updates.
 - Junior projected NAV absorbs MTM losses first unless the Senior floor or benchmark rules require Senior support.
 - Settled tranche NAVs MUST remain based on `navT0` until reconciliation.
@@ -284,14 +304,69 @@ This means an MTM gain does not let new depositors mint at the older cheaper epo
 
 With conservative pricing disabled, users interact against live projected NAV. Any paid-out Senior projection MUST be tracked so reconciliation can unwind projected PnL before applying realized PnL.
 
+### 10.1 Live losses during a valuation loss
+
+During a valuation loss (`valuationPrice < 1e18`), a live MTM loss can consume Junior backing already pledged to Senior's valuation protection. The resulting additional insurance protection can be recognized only when the loss reconciles. While that loss remains projected, Senior redemptions use the lower live value, including under conservative pricing (`min(settled, live)`). An existing insurance claim is not required for this timing difference.
+
+This is an accepted allocation policy: Senior holders who exit before reconciliation bear the uncovered live loss in their redemption price and receive no later reimbursement. Holders who remain may receive additional protection at reconciliation, subject to insurance capacity and funding. The protocol does not promise the same protection for an exit before reconciliation as for a holder who remains. This policy concerns the additional shortfall caused by live losses; it does not defer all insurance claim updates until reconciliation.
+
+For example, at a valuation price of $0.40, a live loss can reduce Senior's effective NAV from 2,500 to 2,400 base assets. A 10% holder exits for 240 rather than 250 base assets. If sufficient insurance is available when the loss reconciles, the remaining 90% can be restored to 2,250. The exiter's 10-base-asset shortfall is permanent. A shorter epoch limits the exposure window, not the percentage loss.
+
+After a valuation loss, the operator assesses market conditions and MAY set the strategy's epoch duration to zero to remove this open-MTM interval. A strategy offering this mode MUST expose each fresh NAV as both `navT1` and `navMTM`, with consistent observation timestamps, rather than suppressing the loss by repeating an old settled NAV. Every newly reported NAV change then reconciles when accounting next updates; unchanged NAV need not trigger reconciliation. This mode does not change the immutable `useMTMProjection` flag, and setting zero alone is insufficient unless the strategy implements these snapshot semantics, including consistent same-block behavior.
+
+An epoch-based strategy can select the settled snapshot with:
+
+```solidity
+bool settleNow = epochDuration == 0 || block.timestamp - lastReconciliation >= epochDuration;
+navT1 = settleNow ? freshNav : accountingNav;
+navT1Time = settleNow ? block.timestamp : lastReconciliation;
+navMTM = freshNav;
+navMTMTime = block.timestamp;
+```
+
+The open-epoch branch must also keep same-timestamp snapshots consistent. The explicit zero-duration branch must take priority, including when accounting already checkpointed in the same block. Use elapsed time, not modulo. `test/PoC/Cyfrin/ZeroEpochDepegSettlement.t.sol` demonstrates the 24-hour boundary, immediate same-block reconciliation, coverage funding and a real Senior redemption through the CDO and insurance vault; strategy NAV and insurance capacity are mocked.
+
+Before reopening redemptions under this mode, the operator SHOULD checkpoint the fresh NAV and ensure newly requested coverage is funded. Epoch expiry or a zero duration does not schedule an accounting transaction. If the operator retains a nonzero epoch and permits redemptions, the lower pre-reconciliation payout described above remains accepted.
+
+---
+
+### 10.2 Senior exit losses and subsequent recovery
+
+A Senior redemption during a temporary MTM dip finalizes the exiting shares' loss after matching any purchased loss projection. The finalized portion is removed from Senior's recoverable projection. If the underlying subsequently recovers, that portion benefits Junior as residual capital rather than increasing the recovery entitlement of remaining Seniors. Junior continues to bear residual downside risk; this allocation is an accepted economic benefit of that role. Remaining Seniors retain their own entitlement under the normal waterfall.
+
+This rule applies at par as well as during a depeg, and with either pricing mode. It does not promise a recovery or a fixed Junior gain: persistent losses, benchmark entitlement, fees and insurance remain subject to the normal accounting rules. Redemption fees are separate and follow their configured retention rates.
+
+For example, assume zero fees and benchmark, 1,000 assets and 1,000 shares in each tranche, and a temporary strategy loss of 20 allocated as 5 to Senior and 15 to Junior. Redeeming 500 Senior shares pays 497.5 and finalizes 2.5 of Senior loss. If the strategy fully recovers, with zero epoch PnL after adjusting for the withdrawal, the remaining Senior NAV is 500 over 500 shares (PPS 1.00), while Junior NAV is 1,002.5 over 1,000 shares (PPS 1.0025). The redeemed shares receive no later reimbursement.
+
+Junior exits do not transfer their subsequent recovery to Senior. In the same example, redeeming 500 Junior shares pays 492.5. On full recovery, Senior returns to 1,000 and the remaining Junior NAV is 507.5 over 500 shares (PPS 1.015). The two tranches intentionally have different recovery allocation: Senior has its waterfall entitlement, while Junior receives the residual.
+
+### 10.3 Deposit pricing and order-dependent round trips
+
+With conservative pricing enabled, deposits use the higher of settled and live NAV. During a dip below settled NAV, this prevents new shares from being minted at the discounted live price and sharing the existing holders' recovery on that basis. It does not reverse a loss already finalized by a redemption.
+
+With conservative pricing disabled, deposits use live NAV. A deposit during a dip does not dilute the current live PPS, but the new shares participate in subsequent recovery alongside existing shares. Full underlying recovery therefore does not guarantee restoration of the historical PPS. This is an accepted trade-off of live pricing. The protocol intends to enable conservative pricing in its markets; non-conservative pricing remains available for markets that explicitly choose these economics.
+
+An exit followed by a deposit is not treated as a reversal of the exit. Purchased gains and losses are matched separately, but a later loss-buying deposit does not restore previously finalized Senior losses. Consequently, deposit-first and redemption-first round trips can have different outcomes, even within the same transaction. This order dependence is explicitly accepted, including when ordinary exits and entries are made by different users.
+
+In the Senior example above, a live-priced deposit of 497.5 followed immediately by redemption leaves Senior and Junior at 1,000 each after recovery. Redeeming 500 original Senior shares first and redepositing the 497.5 proceeds instead leaves Senior at 997.5 and Junior at 1,002.5. The intervening checkpoint results in approximately 1,000.025127 Senior shares, so Senior PPS ends near 0.997475. Conservative re-entry instead mints 497.5 shares at PPS 1.00: final Senior NAV and supply are both 997.5, preserving PPS 1.00 while the exiting holder still bears the finalized loss.
+
+The live-pricing scenarios are reproduced in `test/PoC/Cyfrin/MTMSeniorExitRecoveryPolicy.t.sol`. These outcomes are policy acceptance, not a claim that round trips are allocation-neutral.
+
 ---
 
 ## 11. Invariants
 
 Implementations MUST preserve the following:
 
-- Settled tranche NAV plus reserve NAV MUST sum to stored settled `nav`.
-- Live tranche NAV plus reserve NAV SHOULD represent the latest MTM-projected system NAV.
+- At reconciliation, the split MUST conserve strategy assets and external insurance claims:
+
+  ```text
+  jrtNavT1Real + srtNavT1 + reserveNavT1 + underwriterFeeNavT1
+      = navT1 + insuranceAmountT1
+  ```
+
+  Insurance claims back Senior outside the strategy; accrued underwriter fees are a separate liability bucket. Neither may be omitted from this identity.
+- Live NAV views MUST apply the configured projection rules. The reconciliation identity above MUST NOT be applied directly to projected or conservative redemption NAVs: projection can include expected fee deductions and capped allocations without booking the corresponding reserve, fee or insurance changes.
 - Pure MTM updates MUST NOT advance settled NAV.
 - Multiple MTM updates in one epoch MUST NOT double count Senior projection.
 - Temporary MTM losses or gains MAY recover before reconciliation without changing settled NAV.
@@ -305,5 +380,7 @@ Implementations MUST preserve the following:
 ## 12. Compatibility
 
 `MTMAccounting` is intended as an accounting implementation alongside existing DYS accounting. Existing strategies that only support settled NAV MAY use the default `Strategy.totalAssetsSnapshot()` implementation.
+
+The default snapshot reports fresh live NAV for both observations when the supplied accounting anchor is at or after the current block timestamp. This avoids conflicting equal-time observations after same-block flows, including rounding differences, and keeps accounting consistent with current token conversion rates. Same-block gains and losses reconcile immediately, including small rounding changes. Once time advances beyond the accounting anchor, the strategy's normal settled-NAV and cooldown rules apply. Strategies requiring different observation timing MUST override the default snapshot with consistent NAVs and timestamps; MTM accounting continues to reject inconsistent snapshots.
 
 Deployments SHOULD enable `useMTMProjection` only for strategies that can provide a meaningful live MTM NAV. Deployments SHOULD enable `useConservativePrice` when deposits and redemptions must be protected from stale epoch prices during open MTM epochs.

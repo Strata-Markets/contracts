@@ -74,6 +74,11 @@ abstract contract Strategy is IStrategy, CDOComponent {
         return 0;
     }
 
+    /// @inheritdoc IStrategy
+    function withdrawalFeeBps(address /*tranche*/, address /*tokenOut*/, uint256 /*baseAssets*/, bytes memory /*options*/) external virtual view returns (uint256 feeBps) {
+        return 0;
+    }
+
     /**
      * @notice Returns the maximum deposit amount allowed by the strategy
      * @dev Override this method to implement deposit limits per tranche/token
@@ -139,6 +144,10 @@ abstract contract Strategy is IStrategy, CDOComponent {
         navMTM = totalAssets();
         navMTMTime = block.timestamp;
         navT1 = totalAssets(latestNav, timestamp);
+        // Equal timestamps must report one fresh NAV: reconcile same-block gains and losses.
+        if (timestamp >= navMTMTime) {
+            navT1 = navMTM;
+        }
         navT1Time = navMTM != navT1 ? timestamp : navMTMTime;
     }
 }

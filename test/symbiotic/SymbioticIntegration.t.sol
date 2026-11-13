@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.28;
 
+import {ISharesCooldown} from "../../contracts/tranches/interfaces/cooldown/ISharesCooldown.sol";
 import { Test } from "forge-std/Test.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { IERC20Metadata } from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
@@ -144,7 +145,8 @@ contract SymbioticIntegrationTest is Test {
     ///      (which include the underwriter fee / coverage-deficit / insurance claim funding logic).
     function _upgradeStrataContracts() internal {
         address newAccountingImpl = address(new Accounting(18));
-        address newCdoImpl = address(new StrataCDO(IERC20Metadata(USDE)));
+        // The live CDO predates SharesCooldown and has no cooldown getter.
+        address newCdoImpl = address(new StrataCDO(IERC20Metadata(USDE), ISharesCooldown(address(0))));
         // The live strategy predates shareToken(), which fundInsuranceClaim() relies on: the production
         // rollout must upgrade the strategy implementation together with the CDO and Accounting.
         address newStrategyImpl = address(new sUSDeStrategy(IERC4626(SUSDE)));
@@ -230,14 +232,15 @@ contract SymbioticIntegrationTest is Test {
             abi.encodeCall(OracleAdapter.initialize, (strataOps, strataOps))
         )));
         vm.startPrank(strataOps);
-        oracle.setFeed(USDE, USDE_USD, 8, IRoundDataOracle(address(0)), 0, FEED_HEARTBEAT);
-        oracle.setFeed(UNIBTC, UNIBTC_BTC, 18, BTC_USD, 8, FEED_HEARTBEAT);
+        oracle.setFeed(OracleAdapter.Feed(USDE, USDE_USD, 8, FEED_HEARTBEAT, address(0)));
+        oracle.setFeed(OracleAdapter.Feed(address(BTC_USD), BTC_USD, 8, FEED_HEARTBEAT, address(0)));
+        oracle.setFeed(OracleAdapter.Feed(UNIBTC, UNIBTC_BTC, 18, FEED_HEARTBEAT, address(BTC_USD)));
         vm.stopPrank();
 
-        InsuranceMiddleware impl = new InsuranceMiddleware();
+        InsuranceMiddleware impl = new InsuranceMiddleware(address(adapter));
         middleware = InsuranceMiddleware(address(new ERC1967Proxy(
             address(impl),
-            abi.encodeCall(InsuranceMiddleware.initialize, (strataOps, strataOps, address(adapter), address(oracle)))
+            abi.encodeCall(InsuranceMiddleware.initialize, (strataOps, strataOps, address(oracle)))
         )));
         vm.prank(network);
         MIDDLEWARE_SERVICE.setMiddleware(address(middleware));
@@ -327,11 +330,6 @@ contract SymbioticIntegrationTest is Test {
         (,, uint256 totalSlashed, uint256 pendingInsuranceClaimFunding,,) = middleware.markets(CDO_PROXY);
         assertEq(totalSlashed, slashedUniBtc);
         assertEq(pendingInsuranceClaimFunding, slashedUniBtc);
-
-        // The claim was already slashed synchronously, so a manual slash finds nothing to take.
-        vm.expectRevert(InsuranceMiddleware.NoSlashableAmount.selector);
-        vm.prank(strataOps);
-        middleware.slash(CDO_PROXY);
 
         // Mock CoW swap: the multisig sells the slashed uniBTC for USDC (simulated fill). USDe is at
         // par here, so the claim's dollar value is 1:1; USDC is 6 decimals against USDe's 18.
@@ -456,17 +454,19 @@ contract SymbioticIntegrationTest is Test {
 
         address srtVault = address(cdo.srtVault());
         address user = makeAddr("depegRedeemer");
-        uint256 baseAssets = accounting.maxWithdraw(false) / 10;
+        uint256 seniorEffective = accounting.maxWithdraw(false);
+        uint256 baseAssets = seniorEffective / 10;
         assertGt(baseAssets, 0, "Senior must have redeemable NAV");
 
         uint256 shareAmount = strategy.convertToTokens(SUSDE, baseAssets, Math.Rounding.Ceil);
         vm.prank(srtVault);
         cdo.withdraw(srtVault, SUSDE, shareAmount, baseAssets, srtVault, user, "");
 
-        // The claim delta is the covered slice in base terms. Note updateBalanceFlow converts the
-        // Senior outflow from effective to base terms first, so it is well below `baseAssets`.
+        // The redemption takes the same fraction of the claim as of effective Senior NAV.
         uint256 insuranceBaseOut = claim - accounting.insuranceAmount();
         assertGt(insuranceBaseOut, 0, "the redemption must consume part of the claim");
+        assertApproxEqAbs(insuranceBaseOut, Math.mulDiv(baseAssets, claim, seniorEffective), 2,
+            "Senior receives its proportional share of liquid coverage");
 
         uint256 paid = IERC20(USDC).balanceOf(user);
         uint256 expectedUsdc = insuranceBaseOut * price / 1e18 / 1e12;

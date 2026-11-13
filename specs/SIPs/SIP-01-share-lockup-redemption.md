@@ -175,9 +175,15 @@ If early-exit is disabled:
 
 ## 8. Junior Tranche Redemption Limits
 
-The protocol enforces a maximum redeemable amount to preserve the MINIMUM Junior / Senior ratio.
+Accounting checks Senior admission against `minimumJrtSrtRatioBuffer` and ordinary Junior withdrawals against `minimumJrtSrtRatio`, using the applicable accounting NAVs at the time of each action. These checks do not track which Junior holder supplied the backing or how long it remains.
 
-With the new lock-up mechanism, shares that are already locked in the Silo contract are not included in the ratio formula, meaning the Net Asset Value for a Tranche is changed to:
+The admission buffer is not a permanent capital commitment or a guarantee of withdrawal capacity for other Junior holders. Junior capital that enabled a Senior deposit may subsequently exit under the applicable exit rules. For example, ignoring fees and NAV changes, Junior 300 and Senior 5,000 meet a 6% admission buffer. Adding 60 Junior permits another 1,000 Senior; withdrawing those 60 Junior leaves a 5% ratio, which ordinary withdrawals permit when `minimumJrtSrtRatio` is 5%.
+
+Exit bands control the timing and fees of that Junior exit. A nonzero cooldown delays ordinary finalization and leaves the shares exposed to gains and losses; any permitted early exit remains subject to its fee and ratio checks. Markets without a lock in the applicable low-coverage band allow the immediate round trip, subject to other execution checks.
+
+Matured Silo withdrawals bypass the accounting ratio restriction, while pauses and other execution checks still apply. The minimum ratio is therefore not an unconditional floor maintained after every redemption.
+
+Separately, the coverage ratio used to select exit bands excludes shares already locked in the Silo. It uses unlocked NAV:
 
 $$
 \text{JuniorNAV} = \text{JuniorTVL} - \text{JuniorTVLInSilo}
@@ -210,15 +216,14 @@ $$
 
 ### 9.3 Request Spam Prevention
 
-To prevent request spamming:
+To prevent request spamming, limits apply to active request slots **per tranche and receiver**:
 
-* A maximum of **N** simultaneous lock-up requests per user is enforced (currently **50**)
-* Once the limit is reached:
+* Up to **70** slots are available when the receiver is the caller or the share owner.
+* At 70 slots, an eligible new request merges into the last request: its shares are added, and the unlock timestamp becomes the later of the existing and new timestamps. Non-empty strategy options must match the last request's options; otherwise the request reverts.
+* If the receiver is neither the caller nor the share owner, a new request reverts with `ExternalReceiverRequestLimitReached` once that receiver already has **40** active slots. This check counts all of the receiver's active requests, not only third-party requests, and applies before merging.
 
-  * Any new request:
+The lower third-party limit prevents others from filling a receiver's slots and forcing their later requests into the merge path. Compatible requests with the same unlock timestamp may also merge below the 70-slot limit.
 
-    * Increases the share amount of the last request
-    * Extends the lock-up end timestamp of that request
 
 ---
 

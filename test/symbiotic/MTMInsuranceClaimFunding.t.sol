@@ -6,6 +6,7 @@ import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy
 import { UD60x18 } from "@prb/math/src/ud60x18/ValueType.sol";
 
 import { MTMAccounting } from "../../contracts/tranches/MTMAccounting.sol";
+import { RiskPremiumPower } from "../../contracts/tranches/accounting/premium/RiskPremiumPower.sol";
 import { IStrataCDO } from "../../contracts/tranches/interfaces/IStrataCDO.sol";
 import { IAprPairFeed } from "../../contracts/tranches/interfaces/IAprPairFeed.sol";
 import { AccessControlManager } from "../../contracts/governance/AccessControlManager.sol";
@@ -79,7 +80,7 @@ contract MTMInsuranceClaimFundingTest is Test {
 
         accounting.setReserveBps(0.1e18);
         acm.grantRole(accounting.UPDATER_STRAT_CONFIG_ROLE(), address(this));
-        accounting.setRiskParameters(UD60x18.wrap(0.5e18), UD60x18.wrap(0), UD60x18.wrap(1e18));
+        accounting.setRiskModel(new RiskPremiumPower(UD60x18.wrap(0.5e18), UD60x18.wrap(0), UD60x18.wrap(1e18)));
         // Underwriter fee policy reaches accounting through the CDO, which this contract stands in for.
         accounting.setUnderwriterFeeBps(0.1e18);
 
@@ -90,6 +91,67 @@ contract MTMInsuranceClaimFundingTest is Test {
 
     function setUp() public {
         _deploy();
+    }
+
+    function test_valuationGain_scalesYieldAndResizesCredit() public {
+        accounting.setValuationPrice(0.4e18);
+        uint256 credit = accounting.srtInsuranceFundNav();
+        uint256 capacityBefore = pool.capacity();
+        uint256 seniorBefore = accounting.srtBaseNav();
+        uint256 juniorBefore = accounting.jrtBaseNav();
+        vm.warp(block.timestamp + 1 days);
+        mockStrategyTvl += 100e18;
+        accounting.updateAccounting();
+
+        // Gross Senior gain is 25 * 0.4 = 10, less 0.5 underwriter fee; Junior receives 90.
+        uint256 expectedCredit = 1009.5e18 * 15 / 10 - (1090e18 - 1e18);
+        assertEq(accounting.underwriterFeeNav(), 0.5e18);
+        assertEq(accounting.jrtBaseNav(), 1090e18);
+        assertEq(accounting.srtBaseNav() - expectedCredit, 1009.5e18);
+        assertEq(pool.capacity(), capacityBefore, "gain needs no additional coverage");
+        assertEq(accounting.insuranceAmount(), expectedCredit);
+        assertEq(accounting.srtInsuranceFundNav(), expectedCredit);
+        assertLt(expectedCredit, credit);
+        assertGt(accounting.srtBaseNav() - expectedCredit, seniorBefore - credit);
+        assertGt(accounting.jrtBaseNav(), juniorBefore);
+        assertEq(accounting.srtFundNav(), 0, "earnings use normal protection");
+        uint256 seniorGain = accounting.srtBaseNav() - expectedCredit - (seniorBefore - credit);
+        accounting.setValuationPrice(1e18);
+        assertEq(accounting.insuranceAmount(), 0);
+        assertEq(accounting.srtInsuranceFundNav(), 0);
+        assertEq(accounting.srtBaseNav(), 1000e18 + seniorGain);
+    }
+
+    function test_valuationGain_withFeesEnabled() public {
+        accounting.setValuationPrice(0.4e18);
+        accounting.setReserveBps(0.1e18);
+        uint256 capacityBefore = pool.capacity();
+        vm.warp(block.timestamp + 1 days);
+        mockStrategyTvl += 100e18;
+        accounting.totalAssets();
+        accounting.updateAccounting();
+        assertEq(accounting.reserveNav(), 10e18);
+        // The reserve takes 10 from Junior's gain; scaled Senior yield remains 9.5 net.
+        uint256 expectedCredit = 1009.5e18 * 15 / 10 - (1080e18 - 1e18);
+        assertEq(accounting.underwriterFeeNav(), 0.5e18);
+        assertEq(accounting.jrtBaseNav(), 1080e18);
+        assertEq(accounting.srtBaseNav() - expectedCredit, 1009.5e18);
+        assertEq(pool.capacity(), capacityBefore, "gain needs no additional coverage");
+        assertEq(accounting.insuranceAmount(), expectedCredit);
+        assertEq(accounting.srtInsuranceFundNav(), expectedCredit);
+    }
+
+    function test_mixedClaim_gainRepaysOnlyNavLoss() public {
+        accounting.setValuationPrice(0.4e18);
+        mockStrategyTvl = 800e18;
+        accounting.updateAccounting();
+        uint256 valuationClaim = accounting.srtInsuranceFundNav();
+        uint256 realizedClaim = accounting.insuranceAmount() - valuationClaim;
+        assertGt(realizedClaim, 0);
+        mockStrategyTvl += realizedClaim;
+        accounting.updateAccounting();
+        assertEq(accounting.insuranceAmount(), valuationClaim);
+        assertEq(accounting.srtInsuranceFundNav(), valuationClaim);
     }
 
     /// A realized gain accrues underwriter fee from final Senior gain, not total PnL.

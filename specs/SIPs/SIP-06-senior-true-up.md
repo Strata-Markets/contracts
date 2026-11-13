@@ -2,7 +2,7 @@
 
 ## Overview
 
-This SIP defines the mechanism for reconciling Senior (SRT) NAV at epoch boundaries under Discrete Accounting.
+This SIP defines the mechanism for reconciling Senior (SRT) NAV at epoch boundaries in DYSAccounting. MTMAccounting extends this model with signed projection, as described in SIP-10.
 
 During the epoch:
 
@@ -26,10 +26,11 @@ This ensures:
 - **jrtNav**: Junior real NAV after continuous transfers to Senior
 - **jrtNavProjected**: Junior NAV used for projection
 - **srtPnLProjected**: Accumulated projected Senior PnL during the epoch
-- **srtNavTime / jrtNavTime**: Time-weighted NAV (asset-time) - includes the Projected Assets, Projected PnL
-- **srtProjectedPnLTime**: Time-weighted Senior PnL Projection to calculate later the `srtNavTimeNet`
-- **navTime**: Total system asset-time (incl. projection)
-- **navTimeNet**: Total system asset-time (excl. projection)
+- **srtPaidProjected**: Net projected Senior gain already paid on exits; treated as zero under conservative pricing
+- **srtNavTime**: Senior asset-time excluding insurance claims backed outside the strategy, before subtracting live projection asset-time
+- **srtProjectedPnLTime**: Asset-time of positive live Senior projection (`max(0, srtPnLProjected - srtPaidProjected)`)
+- **navTime**: Asset-time of Senior NAV, projected Junior NAV and reserve NAV
+- **navTimeNet**: Asset-time of stored strategy NAV, excluding external insurance claims and projected NAV
 
 ## Senior NAV During the Epoch
 
@@ -54,20 +55,23 @@ To correctly compute the true-up, the system MUST track time-weighted NAV.
 
 ### Accrual Rule
 
-On every deposit, redemption, and before reconciliation:
+Accrue using the pre-change balances before flows and accounting changes. The following DYS pseudocode uses `srtNav` for stored `srtBaseNav` and `nav` for stored strategy NAV:
 
 ```solidity
 function _accrueAssetTime() internal {
     uint256 dt = block.timestamp - lastAccrual;
-    if (dt == 0) return;
+    if (dt == 0) {
+        return;
+    }
 
-    uint256 srAssets = srtNav;
-    uint256 jrAssets = jrtNavProjected;
-    uint256 systemAssets = srAssets + jrAssets + reserveNav;
+    uint256 strategyBackedSenior = Math.saturatingSub(srtNav, insuranceAmount);
+    uint256 liveProjection = Math.saturatingSub(srtPnLProjected, srtPaidProjected);
+    uint256 systemAssets = srtNav + jrtNavProjected + reserveNav;
 
-    srtNavTime += srAssets * dt;
-    jrtNavTime += jrAssets * dt;
-    navTime    += systemAssets * dt;
+    srtNavTime += strategyBackedSenior * dt;
+    srtProjectedPnLTime += liveProjection * dt;
+    navTime += systemAssets * dt;
+    navTimeNet += nav * dt;
 
     lastAccrual = block.timestamp;
 }
@@ -75,8 +79,17 @@ function _accrueAssetTime() internal {
 
 Critical:
 
-- MUST be called **before any state change**
-- MUST use the same NAV definition as accounting (`srtNav`)
+- Accrue the elapsed interval before changing the balances or claims used to weight it.
+- Insurance claims do not earn a share of strategy PnL merely because they are included in Senior NAV.
+- There is no separate `jrtNavTime` tracker; Junior receives the residual allocation.
+
+In MTM, negative live projection is restored when accruing Senior asset-time:
+
+```
+strategyBackedSenior = max(0, srtNav + max(0, srtPaidProjected - srtPnLProjected) - insuranceAmount)
+```
+
+Only positive live projection contributes to `srtProjectedPnLTime`. This keeps temporary MTM losses from reducing settled Senior exposure.
 
 ## True-Up (Reconciliation)
 
@@ -87,18 +100,43 @@ At epoch end:
 
 ### Senior Allocation
 
+In DYS and MTM, the allocation risk premium uses tranche NAVs with tracked Senior projection and its Junior mirror unwound. Actual deposits, exits and other accounting changes remain in this basis; it is not a frozen epoch-start ratio. APR updates still use the current tranche ratio.
+
+For proportional reconciliation, using fractional `RiskPremium` and the accrued trackers:
+
 ```
-srtFactor = (1 - RiskPremium)
-srtPnL = PnL * srtFactor * srtNavTime / navTime
+seniorTime = navTime > 0 ? srtNavTime : max(0, seniorNavAfterProjectionUnwind - insuranceAmount)
+grossTime = navTime > 0 ? navTime : navT0
+seniorTimeNet = max(0, seniorTime - srtProjectedPnLTime)
+totalTimeNet = navTimeNet > 0 ? navTimeNet : navT0
+srtFactor = 1 - RiskPremium
+
+srtPnL = grossTime == 0 || totalTimeNet == 0
+    ? 0
+    : allocationPnL * srtFactor * seniorTimeNet / totalTimeNet
 ```
+
+`allocationPnL` is strategy PnL after repayment of realized-loss insurance claims but before the new reserve performance fee. In code it is `pnl + reserveIncrease`, because `pnl` has already had that fee deducted. The proportional calculation rounds toward zero for both gains and losses.
+
+The instantaneous NAV fallback covers reconciliation without accumulated asset-time, including same-block flows. A zero denominator produces zero Senior allocation, including an insured wipeout with no strategy asset-time.
+
+This is the initial allocation, not final Senior PnL. Valuation scaling of positive realized gain, benchmark entitlement, paid-projection treatment, the Senior floor, underwriter fees and the loss waterfall are applied afterwards. Rate-based reconciliation uses its separate formula when a nonzero starting rate is available; otherwise it falls back to this proportional calculation.
 
 ### Senior Floor
 
+Using fractional rates, apply the floor only when enabled and the adjusted Senior PnL is negative:
+
 ```
-avgSrAssets = srtNavTime / T
-srtFloorPnL = (-10 bps) * avgSrAssets
-srtPnL = max(srtPnL, srtFloorPnL)
+srtNavTarget = srtNav + realizedPnL
+if (floorRate > 0 && realizedPnL < 0) {
+    baseline = max(0, windowStartSrtNav + windowNetFlows)
+    effectiveRate = floorRate * (24 hours + max(0, timestamp - windowEnd)) / 24 hours
+    srtNavFloor = baseline * max(0, 1 - effectiveRate)
+    srtNavTarget = max(srtNavTarget, srtNavFloor)
+}
 ```
+
+Here `srtNav` is the Senior NAV after unwinding projection, and `realizedPnL` is Senior's adjusted PnL at the floor step. A zero `floorRate` disables the daily floor calculation. Separately, when `useBenchmarkProjection` is false and `floorRate` is zero, DYS/MTM replace the initial negative Senior PnL allocation with zero. Senior can still lose assets later through the loss waterfall; this is not unlimited loss protection. See [Daily Loss Floor](#daily-loss-floor-senior-tranche) below for flow adjustments and window rollover.
 
 ### Junior Allocation
 
@@ -113,30 +151,37 @@ This allows tracking specific sub-strategy performance in multi-strategy setups.
 
 ### NAV Updates
 
-```solidity
-// Junior
+The following DYS pseudocode shows projection unwind and realized allocation. Fee, insurance and loss-waterfall adjustments are handled separately by the full reconciliation.
+
+```text
+// Return the projection previously funded by Junior.
+projUndo = min(srtPnLProjected, srtNav);
+srtNav = srtNav - projUndo;
+jrtNav = jrtNav + projUndo;
+
+// Apply each tranche's realized PnL.
+srtNav = srtNav + srtPnL;
 jrtNav = jrtNav + jrtPnL;
 jrtNavProjected = jrtNav;
-
-// Senior
-srtNav = srtNav - srtPnLProjected + srtPnL;
 srtPnLProjected = 0;
 ```
 
 Explanation:
 
-- during the epoch, `srtNav` includes projected PnL
+- during the epoch, Senior projection increases `srtNav` and reduces Junior real NAV
 - at true-up:
-  - remove projected PnL
-  - add realized PnL
-- Junior absorbs the difference
+  - remove the unwindable projection from Senior and reimburse Junior by the same amount
+  - apply each tranche's realized PnL
+- the unwind is capped by available Senior NAV, matching the implementation after large Senior exits
+- unwinding projection conserves combined tranche NAV; Junior then receives its residual realized PnL
 
 ### Reset After True-Up
 
 ```solidity
 srtNavTime = 0;
-jrtNavTime = 0;
+srtProjectedPnLTime = 0;
 navTime = 0;
+navTimeNet = 0;
 srtPnLProjected = 0;
 
 lastAccrual = block.timestamp;
@@ -144,124 +189,122 @@ lastAccrual = block.timestamp;
 
 ### Summary
 
-Senior PnL is computed as:
+The initial proportional Senior allocation is:
 
 ```
-srtPnL = PnL * (1 - RiskPremium) * (srtNavTime / navTime)
+srtPnL = allocationPnL * (1 - RiskPremium) * seniorTimeNet / totalTimeNet
 ```
 
-This formulation:
+Subject to the zero-denominator guard and fallback described above, this formulation:
 
 - avoids explicit APR conversion
 - is consistent with DYS-based accounting
-- correctly reflects time-weighted exposure
+- weights strategy-backed, unprojected Senior exposure
 
 # Daily Loss Floor (Senior Tranche)
 
-The Accounting contract must enforce a configurable **daily loss floor** for the Senior tranche (e.g. `-0.1%` per day).
+The Accounting contract enforces a configurable **daily loss floor** for the Senior tranche (e.g. `-0.1%` per day). A zero `floorRate` disables the floor.
 
-To ensure deterministic and path-independent behavior, the floor is implemented using a **rolling 24h window with a fixed NAV anchor**.
+DYS and MTM automatically disable the floor on Junior depletion or when insurance coverage is allocated. A depeg alone suspends performance fees and reserve accrual from tranche fees but preserves the floor while Junior can cover the shortfall. Recovery does not restore these settings automatically; see [SIP-07, Section 8.4](SIP-07-nav-loss.md#84-automatic-fee-and-floor-suspension).
+
+The floor uses a **rolling 24h window with a fixed starting NAV and a flow-adjusted baseline**. The loss allowance scales with that baseline rather than remaining a fixed amount throughout the window.
 
 ### Definitions
 
-At the beginning of each window, store:
-
-- `windowStartSrtNav` — Senior NAV at window start (anchor)
-- `windowNetFlows` — cumulative net Senior deposits and withdrawals during the window
-- `windowEnd` — end timestamp of the current window
+- `windowStartSrtNav` - Senior NAV at window start (anchor)
+- `windowNetFlows` - cumulative net Senior flows and adjustments to the protected position during the window
+- `windowEnd` - end timestamp of the current window
 
 ### Core formulas
 
-Daily allowed loss:
+For an enabled floor, using fractional rates (`floorRate = 0.001` for a 0.1% allowance):
 
 ```
-allowedLoss = windowStartSrtNav * floorRate
+baseline = max(0, windowStartSrtNav + windowNetFlows)
+allowedLoss = baseline * min(1, floorRate)
+srtNavFloor = baseline * max(0, 1 - floorRate)
 ```
 
-Where:
-
-- `floorRate = 0.001` (for -0.1%)
-
-Senior NAV floor:
-
-```
-srtNavFloor = windowStartSrtNav + windowNetFlows - allowedLoss
-```
-
-Net flows are tracked as:
+Ordinary deposits and withdrawals update net flows as:
 
 ```
 windowNetFlows = windowNetFlows + srtAssetsIn - srtAssetsOut
 ```
 
-This ensures deposits and withdrawals are excluded from PnL.
+Deposits increase the absolute loss allowance; withdrawals reduce it. Neither is treated as PnL, and neither unconditionally restarts the window.
+
+Valuation insurance credit is part of the protected Senior position. Credit additions increase `windowNetFlows`, and credit unwinds decrease it. Senior fees transferred to the reserve and explicitly accepted insurance claim write-downs also reduce the baseline.
+
+For a window-start NAV of 1,000 and a 1% allowance:
+
+| Net Senior flows | Baseline | Allowed loss | Senior floor |
+| --- | ---: | ---: | ---: |
+| 0 | 1,000 | 10 | 990 |
+| +500 | 1,500 | 15 | 1,485 |
+| -900 | 100 | 1 | 99 |
 
 ### Accounting during the window
 
-At each accounting step:
+The floor can raise the Senior target before the loss waterfall only when `floorRate > 0` and Senior's adjusted `realizedPnL < 0`:
 
 ```
 srtNavRealized = srtNav + realizedPnL
-
-srtNav = max(srtNavRealized, srtNavFloor)
+srtNavTarget = srtNavRealized
+if (floorRate > 0 && realizedPnL < 0) {
+    srtNavTarget = max(srtNavRealized, srtNavFloor)
+}
 ```
+
+Actual protection remains subject to the available backing and the accounting contract's loss waterfall.
 
 Properties:
 
-- `allowedLoss` is **constant within the window**
-- `srtNavFloor` changes only due to `windowNetFlows`
-- any loss below the floor is absorbed by Junior NAV
-- gains are unrestricted
+- The starting NAV stays fixed within the window, but the baseline and absolute loss allowance change with net flows.
+- Withdrawals do not leave the remaining Senior capital with the original, larger absolute loss allowance.
+- Deposits increase the absolute loss allowance in proportion to the added capital.
+- Gains are unrestricted by the floor.
 
 ### Window rollover
 
-When:
+At reconciliation, when its accounting timestamp reaches or exceeds `windowEnd`, apply the existing window's floor before starting a new window. DYS uses `block.timestamp`; MTM uses the timestamp of the accounting checkpoint.
+
+#### Step 1 - extend the rate for inactivity
+
+If the accounting timestamp is later than `windowEnd`, extend the rate proportionally:
 
 ```
-block.timestamp >= windowEnd
+dT = timestamp - windowEnd
+extendedRate = floorRate * (24 hours + dT) / 24 hours
 ```
 
-#### Step 1 — extend allowed loss for inactivity
-
-If no interaction occurred exactly at `windowEnd`, additional loss allowance must be granted for the elapsed time:
+The extended allowance uses the **flow-adjusted baseline**, not the window-start NAV alone:
 
 ```
-dT = block.timestamp - windowEnd
+allowedLoss = baseline * min(1, extendedRate)
+srtNavFloor = baseline * max(0, 1 - extendedRate)
 ```
 
-Then recompute the total allowed loss from the original **window-start Senior NAV anchor**:
+The floor is bounded at zero once the extended rate reaches 100%.
 
-```
-allowedLoss = windowStartSrtNav * floorRate
+#### Step 2 - apply accounting using the extended floor
 
-extraLossFromOverflow = windowStartSrtNav * floorRate * dT / 24 hours
-allowedLoss += extraLossFromOverflow
-```
+Apply the Senior target and loss waterfall using `srtNavFloor`.
 
-Equivalent one-line form:
+#### Step 3 - start a new window
 
-```
-allowedLoss = windowStartSrtNav * floorRate * (24 hours + dT) / 24 hours
-```
-
-#### Step 2 — apply accounting with updated allowedLoss
-
-```
-srtNavFloor = windowStartSrtNav + windowNetFlows - allowedLoss
-srtNav = max(srtNavRealized, srtNavFloor)
-```
-
-#### Step 3 — start a new window
+After reconciliation:
 
 ```
 windowStartSrtNav = srtNav
 windowNetFlows = 0
-windowEnd = block.timestamp + 24 hours
+windowEnd = timestamp + 24 hours
 ```
+
+Changing the configured floor rate explicitly resets the window as well.
 
 #### Key properties
 
-- Floor is enforced relative to a **fixed NAV anchor**
-- Floor is **sticky within each window**
-- Loss allowance **accumulates over time** during inactivity
-- No dependency on calendar timestamps (e.g. midnight)
+- The floor is relative to a fixed starting NAV adjusted for net flows.
+- The loss allowance scales with the protected position and extends proportionally during inactivity.
+- Ordinary flows do not unconditionally reset the window.
+- There is no dependency on calendar timestamps such as midnight.
