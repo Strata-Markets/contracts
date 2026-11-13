@@ -270,10 +270,33 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
         return tokenAssets;
     }
 
+    /// @dev Includes strategy options. For share locks, quotes the request; settlement fees are determined later.
+    function previewRedeem(address token, uint256 sharesGross, bytes memory options) public view returns (uint256) {
+        (IStrataCDO.TExitMode mode, uint256 fee, ) = cdo.calculateExitMode(address(this), address(0));
+        if (options.length != 0 && mode != IStrataCDO.TExitMode.SharesLock) {
+            fee += calculateStrategyExitFee(token, quoteRedeem(sharesGross, 0), options);
+        }
+        uint256 baseAssets = quoteRedeem(sharesGross, fee);
+        uint256 tokenAssets = cdo.strategy().convertToTokens(token, baseAssets, Math.Rounding.Ceil);
+        return tokenAssets;
+    }
+
     /** @dev Overloads {IERC4626-previewWithdraw} to calculate the shares required to withdraw the given Meta Token amount. */
     function previewWithdraw(address token, uint256 tokenAmount) public view returns (uint256) {
         uint256 baseAssets = cdo.strategy().convertToAssets(token, tokenAmount, Math.Rounding.Floor);
         uint256 shares = previewWithdraw(baseAssets);
+        return shares;
+    }
+
+    /// @dev Includes strategy options. For share locks, quotes the request; settlement fees are determined later.
+    function previewWithdraw(address token, uint256 tokenAmount, bytes memory options) public view returns (uint256) {
+        uint256 baseAssets = cdo.strategy().convertToAssets(token, tokenAmount, Math.Rounding.Floor);
+
+        (IStrataCDO.TExitMode mode, uint256 fee, ) = cdo.calculateExitMode(address(this), address(0));
+        if (options.length != 0 && mode != IStrataCDO.TExitMode.SharesLock) {
+            fee += calculateStrategyExitFee(token, baseAssets, options);
+        }
+        uint256 shares = quoteWithdraw(baseAssets, fee);
         return shares;
     }
 
@@ -381,12 +404,23 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
     }
     function withdraw(address token, uint256 tokenAmount, address receiver, address owner, TRedemptionParams memory params) public virtual returns (uint256) {
         cdo.updateAccounting();
-        (IStrataCDO.TExitMode exitMode, uint256 exitFee, uint32 cooldownSec) = cdo.calculateExitMode(address(this), owner);
-        validateRedemptionParams(params, exitMode, exitFee, cooldownSec);
+        (
+            IStrataCDO.TExitMode exitMode,
+            uint256 exitFee,
+            uint32 cooldownSec
+        ) = cdo.calculateExitMode(address(this), owner);
 
         // {Optimistic path} Reverts if token is not supported
         uint256 baseAssets = cdo.strategy().convertToAssets(token, tokenAmount, Math.Rounding.Floor);
-        uint256 maxAssets = maxWithdraw(owner);
+
+        if (params.strategyOptions.length != 0 && exitMode != IStrataCDO.TExitMode.SharesLock) {
+            exitFee += calculateStrategyExitFee(token, baseAssets, params.strategyOptions);
+        }
+
+        validateRedemptionParams(params, exitMode, exitFee, cooldownSec);
+
+        // Use this request's fee, not the default route or a quote for the owner's entire balance.
+        uint256 maxAssets = Math.min(quoteRedeem(balanceOf(owner), exitFee), cdo.maxWithdraw(address(this), owner));
         if (baseAssets > maxAssets) {
             revert ERC4626ExceededMaxWithdraw(owner, baseAssets, maxAssets);
         }
@@ -425,7 +459,15 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
             revert ERC4626ExceededMaxRedeem(owner, shares, maxShares);
         }
 
-        (IStrataCDO.TExitMode exitMode, uint256 exitFee, uint32 cooldownSec) = cdo.calculateExitMode(address(this), owner);
+        (
+            IStrataCDO.TExitMode exitMode,
+            uint256 exitFee,
+            uint32 cooldownSec
+        ) = cdo.calculateExitMode(address(this), owner);
+        if (params.strategyOptions.length != 0 && exitMode != IStrataCDO.TExitMode.SharesLock) {
+            exitFee += calculateStrategyExitFee(token, quoteRedeem(shares, 0), params.strategyOptions);
+        }
+
         validateRedemptionParams(params, exitMode, exitFee, cooldownSec);
 
         uint256 baseAssets = quoteRedeem(shares, exitFee);
@@ -567,6 +609,13 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
         return isGross
             ? Math.mulDiv(amount, fee, 1e18, Math.Rounding.Ceil)
             : Math.mulDiv(amount, fee, 1e18 - fee, Math.Rounding.Ceil);
+    }
+
+    /// @dev Converts the strategy fee from basis points to the exit-fee scale (1e18 = 100%).
+    ///      The strategy must limit the fee. No strategy fee is charged when shares are locked.
+    function calculateStrategyExitFee (address tokenOut, uint256 baseAssets, bytes memory options) internal view returns (uint256) {
+        uint256 feeBps = cdo.strategy().withdrawalFeeBps(address(this), tokenOut, baseAssets, options);
+        return feeBps * (1e18 / BPS_DENOMINATOR);
     }
 
 

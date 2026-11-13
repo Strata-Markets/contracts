@@ -125,6 +125,10 @@ contract MockSingleStrategy is IStrategy {
         return address(token);
     }
 
+    function withdrawalFeeBps(address, address, uint256, bytes memory) external pure returns (uint256) {
+        return 0;
+    }
+
     function depositFeeBps(address) external pure returns (uint256) { return 0; }
     function depositFeeBps(address,address,uint256) external pure returns (uint256) { return 0; }
 

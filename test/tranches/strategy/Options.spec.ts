@@ -82,6 +82,9 @@ UTest.create({
                 function depositFeeBps(address,address,uint256) external pure returns (uint256) {
                     return 0;
                 }
+                function withdrawalFeeBps(address,address,uint256,bytes memory) external pure returns (uint256) {
+                    return 0;
+                }
                 function maxDeposit(address, address, uint256) external pure returns (uint256) {
                     return type(uint256).max;
                 }

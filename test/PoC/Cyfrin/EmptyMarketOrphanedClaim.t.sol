@@ -93,6 +93,10 @@ contract SettableNavStrategy is IStrategy {
     function convertToTokens(address, uint256 a, Math.Rounding) external pure returns (uint256) { return a; }
     function ensureRedeemable(address, address, uint256) external view {}
     function shareToken() external view returns (address) { return address(token); }
+    function withdrawalFeeBps(address, address, uint256, bytes memory) external pure returns (uint256) {
+        return 0;
+    }
+
     function depositFeeBps(address) external pure returns (uint256) { return 0; }
     function depositFeeBps(address, address, uint256) external pure returns (uint256) { return 0; }
     function getCDOAddress() external view returns (address) { return cdo; }

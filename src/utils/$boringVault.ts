@@ -42,7 +42,7 @@ export namespace $boringVault {
         let toBlock = options?.toBlock;
         let fromBlock = toBlock
             ? toBlock - Math.ceil(10 * 24 * 60 * 60 / 12)
-            : $date.additive(new Date(), '-10days');
+            : $date.additive(new Date(), '-20days');
 
         return fetchLatestRoundsInner(
             accountantAddress,
@@ -58,7 +58,7 @@ export namespace $boringVault {
         fromBlock?: number | Date,
         toBlock?: number | Date
     ) {
-        const MIN_MEANINGFUL_APR = 0.005;
+        const MIN_MEANINGFUL_APR = 0.003;
         const logs = await fetchExchangeRateUpdates(accountantAddress, {
             fromBlock: fromBlock,
             toBlock: toBlock,
