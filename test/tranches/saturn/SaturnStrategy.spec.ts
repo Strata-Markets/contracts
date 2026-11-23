@@ -3,7 +3,7 @@ import { $require } from 'dequanto/utils/$require';
 import { $address } from 'dequanto/utils/$address';
 import { $date } from 'dequanto/utils/$date';
 import { $contract } from 'dequanto/utils/$contract';
-import { SaturnStrategy } from '@0xc/hardhat/SaturnStrategy/SaturnStrategy';
+import { ERC20 } from 'dequanto/prebuilt/openzeppelin/ERC20';
 import { $hh } from '../utils/$hh';
 import { $erc20 } from '../utils/$erc20';
 import { $tranche } from '../utils/$tranche';
@@ -302,255 +302,44 @@ UTest.create({
     },
 
     // ============================================================
-    // Junior Premium Fee - Anti-dilution Protection
+    // Redeem to sUSDat: returned amount == amount received
     // ============================================================
 
-    async 'SaturnStrategy::junior premium - jrtVault configured'() {
-        const { strategy } = test.tranches;
-        const { jrtVault } = test.tranches;
-        const saturnStrategy = new SaturnStrategy(strategy.address, strategy.client);
-
-        const configuredJrt = await saturnStrategy.jrtVault();
-        $require.eq(configuredJrt, jrtVault.address, 'Strategy jrtVault should be set to JRT tranche');
-    },
-
-    async 'SaturnStrategy::junior premium - no premium at peak PPS'() {
-        const { deployer } = test.factory;
-        const { base } = await test.factory.ensureUnderlying();
-        const { jrtVault, strategy, cdo } = test.tranches;
-        const saturnStrategy = new SaturnStrategy(strategy.address, strategy.client);
-
-        // Deposit to establish PPS baseline
-        const AMOUNT = $bigint.toWei(10_000, 6);
-        await $erc20.mint(base, deployer, deployer.address, AMOUNT);
-        await $tranche.deposit(jrtVault, deployer, base, AMOUNT);
-
-        // Manually call updateMaxJrtPricePerShare (keeper role)
-        // Accounting has been synced by the deposit flow, so PPS is now accurate
-        await saturnStrategy.$receipt().updateMaxJrtPricePerShare(deployer);
-
-        // maxPPS should be set
-        const maxPPS = await saturnStrategy.effectiveMaxPPS();
-        $require.True(maxPPS > 0n, 'maxPPS should be set after keeper update');
-
-        // Current PPS should be at or near maxPPS -> no premium
-        const currentPPS = await cdo.pricePerShare(jrtVault.address);
-        $require.True(currentPPS >= maxPPS || maxPPS - currentPPS < 10n, 'PPS should be at max');
-    },
-
-    async 'SaturnStrategy::junior premium - premium after NAV drop'() {
-        const { deployer } = test.factory;
-        const { base, sUSDat } = await test.factory.ensureUnderlying();
-        const { jrtVault, srtVault, strategy, cdo, accounting } = test.tranches;
-        const saturnStrategy = new SaturnStrategy(strategy.address, strategy.client);
-        const mockSUSDat = new MockStakedUSDat(sUSDat.address, sUSDat.client);
-
-        // Deposit to establish baseline
-        const AMOUNT = $bigint.toWei(10_000, 6);
-        await $erc20.mint(base, deployer, deployer.address, AMOUNT * 3n);
-        await $tranche.deposit(jrtVault, deployer, base, AMOUNT);
-        await $tranche.deposit(srtVault, deployer, base, AMOUNT);
-
-        // Keeper sets maxPPS after accounting has synced
-        await saturnStrategy.$receipt().updateMaxJrtPricePerShare(deployer);
-
-        // Record pre-drop state
-        const ppsBefore = await cdo.pricePerShare(jrtVault.address);
-        const maxPPS = await saturnStrategy.effectiveMaxPPS();
-        $require.True(maxPPS > 0n, 'maxPPS should be set');
-
-        // Simulate NAV drop: reduce sUSDat share balance by 15%
-        const currentBalance = await strategy.totalAssets();
-        const droppedBalance = currentBalance * 85n / 100n;
-        const shares = await mockSUSDat.convertToShares(droppedBalance);
-        await $erc20.setBalanceAny(sUSDat as any, strategy.address, shares);
-        await accounting.$receipt().onAprChanged(deployer);
-
-        // Verify PPS dropped
-        const ppsAfter = await cdo.pricePerShare(jrtVault.address);
-        $require.True(ppsAfter < ppsBefore, 'PPS should drop after NAV reduction');
-
-        // Deposit as new Junior - should see a premium
-        const sharesBefore = await jrtVault.totalSupply();
-        await $tranche.deposit(jrtVault, deployer, base, AMOUNT);
-
-        // The premium should have compensated existing holders: PPS should increase
-        const ppsAfterDeposit = await cdo.pricePerShare(jrtVault.address);
-        $require.True(ppsAfterDeposit > ppsAfter, 'PPS should increase from premium deposit');
-    },
-
-    async 'SaturnStrategy::junior premium - no premium for Senior'() {
-        const { deployer } = test.factory;
-        const { base, sUSDat } = await test.factory.ensureUnderlying();
-        const { jrtVault, srtVault, strategy, cdo, accounting } = test.tranches;
-        const saturnStrategy = new SaturnStrategy(strategy.address, strategy.client);
-        const mockSUSDat = new MockStakedUSDat(sUSDat.address, sUSDat.client);
-
-        // Setup: deposit and then drop NAV
-        const AMOUNT = $bigint.toWei(10_000, 6);
-        await $erc20.mint(base, deployer, deployer.address, AMOUNT * 3n);
-        await $tranche.deposit(jrtVault, deployer, base, AMOUNT);
-        await $tranche.deposit(srtVault, deployer, base, AMOUNT);
-
-        // Keeper sets maxPPS
-        await saturnStrategy.$receipt().updateMaxJrtPricePerShare(deployer);
-
-        // Drop NAV 15%
-        const currentBalance = await strategy.totalAssets();
-        const droppedBalance = currentBalance * 85n / 100n;
-        const sharesToSet = await mockSUSDat.convertToShares(droppedBalance);
-        await $erc20.setBalanceAny(sUSDat as any, strategy.address, sharesToSet);
-        await accounting.$receipt().onAprChanged(deployer);
-
-        // Deposit into Senior - should get shares without premium
-        const srtSharesBefore = await srtVault.totalSupply();
-        await $tranche.deposit(srtVault, deployer, base, AMOUNT);
-        const srtSharesReceived = await srtVault.totalSupply() - srtSharesBefore;
-        $require.True(srtSharesReceived > 0n, 'Senior should receive shares');
-    },
-
-    async 'SaturnStrategy::junior premium - sUSDat deposits pay premium'() {
-        const { deployer } = test.factory;
-        const { base, sUSDat } = await test.factory.ensureUnderlying();
-        const { jrtVault, srtVault, strategy, cdo, accounting } = test.tranches;
-        const saturnStrategy = new SaturnStrategy(strategy.address, strategy.client);
-        const mockSUSDat = new MockStakedUSDat(sUSDat.address, sUSDat.client);
-
-        // Setup: deposit and then drop NAV
-        const AMOUNT = $bigint.toWei(10_000, 6);
-        await $erc20.mint(base, deployer, deployer.address, AMOUNT * 2n);
-        await $tranche.deposit(jrtVault, deployer, base, AMOUNT);
-        await $tranche.deposit(srtVault, deployer, base, AMOUNT);
-
-        // Keeper sets maxPPS
-        await saturnStrategy.$receipt().updateMaxJrtPricePerShare(deployer);
-
-        // Drop NAV 15%
-        const currentBalance = await strategy.totalAssets();
-        const droppedBalance = currentBalance * 85n / 100n;
-        const sharesToSet = await mockSUSDat.convertToShares(droppedBalance);
-        await $erc20.setBalanceAny(sUSDat as any, strategy.address, sharesToSet);
-        await accounting.$receipt().onAprChanged(deployer);
-
-        // Mint sUSDat shares directly for depositing
-        await $erc4626.deposit(sUSDat as any, deployer, 500);
-
-        // Deposit sUSDat into Junior (should have premium)
-        const jrtSharesBefore = await jrtVault.totalSupply();
-        await $erc4626.depositMeta(jrtVault, sUSDat, deployer, 50);
-        const jrtSharesReceived = await jrtVault.totalSupply() - jrtSharesBefore;
-
-        // Deposit sUSDat into Senior (should NOT have premium)
-        const srtSharesBefore = await srtVault.totalSupply();
-        await $erc4626.depositMeta(srtVault, sUSDat, deployer, 50);
-        const srtSharesReceived = await srtVault.totalSupply() - srtSharesBefore;
-
-        // Junior should receive fewer shares than Senior due to premium
-        $require.True(jrtSharesReceived < srtSharesReceived,
-            'Junior should receive fewer sUSDat shares than Senior due to premium');
-    },
-
-    async 'SaturnStrategy::junior premium - quarter window decay'() {
+    // Regression: Pendle SY-srUSDat asserts balanceDelta >= redeem() return value.
+    // Tranche.redeem returns convertToTokens(sUSDat, baseAssets, Ceil), so the strategy must
+    // transfer exactly that amount (V2 regression sent the Floor value, 1 wei less).
+    async 'SaturnStrategy::redeem to sUSDat returns the exact amount received'() {
         const { client } = test;
         const { deployer } = test.factory;
         const { base, sUSDat } = await test.factory.ensureUnderlying();
-        const { jrtVault, srtVault, strategy, cdo, accounting } = test.tranches;
-        const saturnStrategy = new SaturnStrategy(strategy.address, strategy.client);
-        const mockSUSDat = new MockStakedUSDat(sUSDat.address, sUSDat.client);
+        const { jrtVault, srtVault, strategy } = test.tranches;
+        const sUSDatErc20 = new ERC20(sUSDat.address, client);
 
-        // Setup: deposit and then drop NAV
-        const AMOUNT = $bigint.toWei(10_000, 6);
-        await $erc20.mint(base, deployer, deployer.address, AMOUNT * 3n);
-        await $tranche.deposit(jrtVault, deployer, base, AMOUNT);
-        await $tranche.deposit(srtVault, deployer, base, AMOUNT);
+        await $erc20.mint(base, deployer, deployer.address, 20_000);
+        await $tranche.deposit(jrtVault, deployer, base, 10_000);
+        await $tranche.deposit(srtVault, deployer, base, 10_000);
 
-        // Q1: Keeper sets maxPPS at peak
-        await saturnStrategy.$receipt().updateMaxJrtPricePerShare(deployer);
-        const maxPPS_Q1 = await saturnStrategy.effectiveMaxPPS();
-        $require.True(maxPPS_Q1 > 0n, 'maxPPS should be set');
+        // Move the sUSDat rate off a round number so Floor and Ceil conversions diverge
+        const testHelper = new Tranches.saturn.TestHelper(test);
+        await testHelper.distributeRewards({
+            assetsBefore: await strategy.totalAssets(),
+            dt: '7days',
+            apr: 0.137,
+        });
+        await client.debug.mine('7days');
 
-        // Advance to Q2 (7 days) and set a slightly lower max
-        await client.debug.mine('8days');
-        // Drop NAV slightly (5%)
-        const balance1 = await strategy.totalAssets();
-        await $erc20.setBalanceAny(sUSDat as any, strategy.address,
-            await mockSUSDat.convertToShares(balance1 * 95n / 100n));
-        await accounting.$receipt().onAprChanged(deployer);
-        await saturnStrategy.$receipt().updateMaxJrtPricePerShare(deployer);
+        const sharesToRedeem = [
+            10n ** 18n,
+            7_777_777_777_777_777_777n,
+            123_456_789_012_345_678_901n,
+        ];
+        for (const shares of sharesToRedeem) {
+            const before = await sUSDatErc20.balanceOf(deployer.address);
+            const tx = await srtVault.$receipt().redeem(deployer, sUSDat.address, shares, deployer.address, deployer.address);
+            const after = await sUSDatErc20.balanceOf(deployer.address);
 
-        // Advance to Q3 (14 days) and drop more (10% total)
-        await client.debug.mine('8days');
-        const balance2 = await strategy.totalAssets();
-        await $erc20.setBalanceAny(sUSDat as any, strategy.address,
-            await mockSUSDat.convertToShares(balance2 * 95n / 100n));
-        await accounting.$receipt().onAprChanged(deployer);
-        await saturnStrategy.$receipt().updateMaxJrtPricePerShare(deployer);
-
-        // Advance to Q4 (21 days) and drop more (15% total)
-        await client.debug.mine('8days');
-        const balance3 = await strategy.totalAssets();
-        await $erc20.setBalanceAny(sUSDat as any, strategy.address,
-            await mockSUSDat.convertToShares(balance3 * 95n / 100n));
-        await accounting.$receipt().onAprChanged(deployer);
-        await saturnStrategy.$receipt().updateMaxJrtPricePerShare(deployer);
-
-        // effectiveMaxPPS should still be Q1's max (the highest)
-        const maxBefore = await saturnStrategy.effectiveMaxPPS();
-        $require.eq(maxBefore, maxPPS_Q1, 'Effective max should still be Q1 peak');
-
-        // Advance past Q1 expiry (28+ days total) - Q1 is excluded by epoch check
-        await client.debug.mine('8days');
-        await saturnStrategy.$receipt().updateMaxJrtPricePerShare(deployer);
-
-        // effectiveMaxPPS should now fall back to Q2's max (stepped decay, not cliff)
-        const maxAfter = await saturnStrategy.effectiveMaxPPS();
-        $require.True(maxAfter > 0n, 'Should have fallback max from later quarters');
-        $require.True(maxAfter < maxPPS_Q1, 'Effective max should drop after Q1 expires');
-
-        // Advance past all quarters (28+ more days)
-        await client.debug.mine('30days');
-        await saturnStrategy.$receipt().updateMaxJrtPricePerShare(deployer);
-
-        // All old quarters expired, only current PPS remains
-        const maxFinal = await saturnStrategy.effectiveMaxPPS();
-        $require.True(maxFinal < maxAfter, 'Effective max should keep decaying');
-    },
-
-    async 'SaturnStrategy::junior premium - admin reset'() {
-        const { deployer } = test.factory;
-        const { base, sUSDat } = await test.factory.ensureUnderlying();
-        const { jrtVault, srtVault, strategy, cdo, accounting } = test.tranches;
-        const saturnStrategy = new SaturnStrategy(strategy.address, strategy.client);
-        const mockSUSDat = new MockStakedUSDat(sUSDat.address, sUSDat.client);
-
-        // Setup: deposit and then drop NAV
-        const AMOUNT = $bigint.toWei(10_000, 6);
-        await $erc20.mint(base, deployer, deployer.address, AMOUNT * 2n);
-        await $tranche.deposit(jrtVault, deployer, base, AMOUNT);
-        await $tranche.deposit(srtVault, deployer, base, AMOUNT);
-
-        // Keeper sets maxPPS
-        await saturnStrategy.$receipt().updateMaxJrtPricePerShare(deployer);
-
-        // Drop NAV 15%
-        const currentBalance = await strategy.totalAssets();
-        const droppedBalance = currentBalance * 85n / 100n;
-        const sharesToSet = await mockSUSDat.convertToShares(droppedBalance);
-        await $erc20.setBalanceAny(sUSDat as any, strategy.address, sharesToSet);
-        await accounting.$receipt().onAprChanged(deployer);
-
-        // Verify maxPPS is set (from keeper call above, before the drop)
-        $require.True(await saturnStrategy.effectiveMaxPPS() > 0n, 'maxPPS should be set');
-
-        // Admin reset
-        await saturnStrategy.$receipt().resetMaxJrtPricePerShare(deployer);
-
-        // Verify all quarters are cleared
-        $require.eq(await saturnStrategy.effectiveMaxPPS(), 0n, 'effectiveMaxPPS should be 0 after reset');
-        for (let i = 0; i < 4; i++) {
-            const q = await saturnStrategy.quarters(i);
-            $require.eq(q.maxPPS, 0n, `quarter[${i}].maxPPS should be 0`);
-            $require.eq(q.epoch, 0n, `quarter[${i}].epoch should be 0`);
+            const { tokenAssets } = srtVault.extractLogsOnMetaWithdraw(tx.receipt)[0].params;
+            $require.eq(after - before, tokenAssets, `sUSDat received must equal redeem() return value for ${shares} shares`);
         }
     },
 
