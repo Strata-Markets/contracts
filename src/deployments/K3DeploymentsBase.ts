@@ -52,11 +52,11 @@ export class K3DeploymentsBase extends DeploymentsBase<{
         const acm = await this.ensureACM();
         const { sUSDe } = await this.ensureUnderlying();
         // Base APRs start at 0; the keeper sets them via setBaseAPR / setBaseAPRProjected.
-        let { contract: provider } = await this.ds.ensure(K3AprPairProviderZero, {
+        let { contract: provider } = await this.ds.ensure(K3AprPairProvider, {
             arguments: [
                 acm.address,
                 sUSDe.address,
-                0, //0.015e12,
+                0.015e12,
             ],
         });
         if (this.accounts.safe.worker) {
