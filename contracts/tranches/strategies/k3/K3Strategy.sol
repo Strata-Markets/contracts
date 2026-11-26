@@ -23,6 +23,9 @@ contract K3Strategy is ERC4626Strategy {
     /// @notice Same-epoch gains must exceed 0.5% annualized to update accounting NAV.
     uint256 public constant MIN_MEANINGFUL_APR_BPS = 50;
 
+    /// @notice NAV tolerance of 0.000000001 USDe (18 decimals), covering accumulated deposit and withdrawal rounding.
+    uint256 internal constant NAV_ROUNDING_TOLERANCE = 1 gwei;
+
     constructor(IK3Vault vault) ERC4626Strategy(vault) {}
 
     function initialize(
@@ -122,20 +125,25 @@ contract K3Strategy is ERC4626Strategy {
     }
 
     /// @notice Returns live NAV for a new settlement, losses, or meaningful same-epoch gains.
-    /// @dev Small same-epoch gains leave accounting in projection. The timestamp should be
-    ///      DYSAccounting's lastReconciliation (useNavAtReconciliation enabled).
+    /// @dev Small same-epoch NAV changes within NAV_ROUNDING_TOLERANCE leave accounting in projection.
+    ///      The timestamp should be DYSAccounting's lastReconciliation (useNavAtReconciliation enabled).
     ///      With no NAV or elapsed-time baseline, return live NAV without annualizing.
     ///      Views and reserve withdrawals do not update lastObservedEpochId.
     function totalAssets(uint256 nav, uint256 timestamp) public view override returns (uint256) {
         uint256 liveNav = totalAssets();
 
-        if (timestamp >= block.timestamp || liveNav <= nav || nav == 0) {
-            // Return live NAV if no time has elapsed, NAV has not increased, or tracked NAV is zero.
+        if (latestSettledEpochId() > lastObservedEpochId || nav == 0) {
+            // Return live NAV for a newly settled epoch or when tracked NAV is zero.
             return liveNav;
         }
 
-        if (latestSettledEpochId() > lastObservedEpochId) {
-            // A newly settled epoch makes live NAV available for reconciliation.
+        uint256 delta = liveNav > nav ? liveNav - nav : nav - liveNav;
+        if (delta <= NAV_ROUNDING_TOLERANCE) {
+            return nav;
+        }
+
+        if (timestamp >= block.timestamp || liveNav < nav) {
+            // Return live NAV if no time has elapsed or NAV has dropped.
             return liveNav;
         }
 

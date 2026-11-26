@@ -57,7 +57,7 @@ contract K3StrategyTest is Test {
 
     function _setUp(bool useBenchmark, int64 bonusApr, bool conservative) internal {
         vm.warp(10 days);
-        asset = new MockERC20("USDC", 6);
+        asset = new MockERC20("USDe", 18);
         vault = new MockK3Vault();
         vault.initialize(asset, address(this));
         acm = new AccessControlManager(address(this));
@@ -127,7 +127,7 @@ contract K3StrategyTest is Test {
         );
         accounting = DYSAccounting(
             _proxy(
-                address(new DYSAccounting(6, useBenchmark, true, false, true, conservative)),
+                address(new DYSAccounting(18, useBenchmark, true, false, true, conservative)),
                 abi.encodeCall(DYSAccounting.initialize, (address(this), address(acm), cdo, feed))
             )
         );
@@ -137,7 +137,7 @@ contract K3StrategyTest is Test {
         cdo.setActionStates(address(junior), true, true);
         cdo.setActionStates(address(senior), true, true);
         strategy.setCooldowns(0, 0);
-        asset.mint(address(this), 1_000_000e6);
+        asset.mint(address(this), 1_000_000e18);
         asset.approve(address(strategy), type(uint256).max);
         asset.approve(address(junior), type(uint256).max);
         asset.approve(address(senior), type(uint256).max);
@@ -145,166 +145,166 @@ contract K3StrategyTest is Test {
     }
 
     function testPendingDepositsAreIncludedWithoutDoubleCounting() public {
-        _deposit(100e6);
-        _deposit(50e6);
-        assertEq(strategy.totalAssets(), 150e6);
-        assertEq(strategy.totalAssets(0, 0), 150e6);
+        _deposit(100e18);
+        _deposit(50e18);
+        assertEq(strategy.totalAssets(), 150e18);
+        assertEq(strategy.totalAssets(0, 0), 150e18);
         assertEq(vault.balanceOf(address(strategy)), 0);
-        assertEq(vault.pendingDepositRequest(1, address(strategy)), 150e6);
+        assertEq(vault.pendingDepositRequest(1, address(strategy)), 150e18);
         _settle(0);
-        assertEq(strategy.totalAssets(), 150e6);
+        assertEq(strategy.totalAssets(), 150e18);
         _finalizeDeposits();
         assertEq(strategy.pendingAssets(), 0);
-        assertEq(vault.balanceOf(address(strategy)), 150e6);
-        assertEq(strategy.totalAssets(), 150e6);
+        assertEq(vault.balanceOf(address(strategy)), 150e18);
+        assertEq(strategy.totalAssets(), 150e18);
         _finalizeDeposits();
-        assertEq(strategy.totalAssets(), 150e6);
+        assertEq(strategy.totalAssets(), 150e18);
     }
 
     function testDepositFinalizesAllSettledEpochsAndKeepsPendingEpoch() public {
-        _deposit(100e6);
+        _deposit(100e18);
         vault.closeEpoch();
-        _deposit(200e6);
+        _deposit(200e18);
         vault.settleEpoch(1, 0);
-        _settle(100e6);
+        _settle(100e18);
         // Both prior epochs remain unclaimed until the next action.
-        assertEq(strategy.pendingAssets(), 300e6);
-        _deposit(50e6);
-        assertEq(vault.balanceOf(address(strategy)), 300e6);
-        assertEq(strategy.pendingAssets(), 50e6);
-        assertEq(strategy.totalAssets(), 350e6);
+        assertEq(strategy.pendingAssets(), 300e18);
+        _deposit(50e18);
+        assertEq(vault.balanceOf(address(strategy)), 300e18);
+        assertEq(strategy.pendingAssets(), 50e18);
+        assertEq(strategy.totalAssets(), 350e18);
     }
 
     function testSharesDepositFinalizesClaims() public {
-        asset.approve(address(vault), 10e6);
-        vault.requestDeposit(10e6, address(this), address(this));
+        asset.approve(address(vault), 10e18);
+        vault.requestDeposit(10e18, address(this), address(this));
         _settle(0);
-        vault.deposit(10e6, address(this));
-        _deposit(100e6);
-        _settle(10e6);
+        vault.deposit(10e18, address(this));
+        _deposit(100e18);
+        _settle(10e18);
         vm.prank(address(cdo));
-        strategy.deposit(address(junior), address(vault), 10e6, 10e6, address(this));
+        strategy.deposit(address(junior), address(vault), 10e18, 10e18, address(this));
         assertEq(strategy.pendingAssets(), 0);
-        assertEq(strategy.totalAssets(), 110e6);
+        assertEq(strategy.totalAssets(), 110e18);
         assertEq(strategy.lastObservedEpochId(), 2);
     }
 
     function testWithdrawFinalizesDepositsAndRequestsAsyncRedeem() public {
-        _deposit(100e6);
+        _deposit(100e18);
         _settle(0);
-        _withdraw(40e6, false);
+        _withdraw(40e18, false);
         assertEq(strategy.pendingAssets(), 0);
-        assertEq(strategy.totalAssets(), 60e6);
+        assertEq(strategy.totalAssets(), 60e18);
         assertEq(asset.balanceOf(alice), 0);
         (, IUnstakeHandler handler) = unstake.activeRequests(address(vault), alice, 0);
-        assertEq(vault.pendingRedeemRequest(2, address(handler)), 40e6);
+        assertEq(vault.pendingRedeemRequest(2, address(handler)), 40e18);
         vm.warp(block.timestamp + 2);
         vm.expectRevert();
         unstake.finalize(vault, alice);
-        _settle(100e6);
-        assertEq(unstake.finalize(vault, alice), 40e6);
-        assertEq(asset.balanceOf(alice), 40e6);
+        _settle(100e18);
+        assertEq(unstake.finalize(vault, alice), 40e18);
+        assertEq(asset.balanceOf(alice), 40e18);
         assertFalse(K3CooldownRequestImpl(address(handler)).pending());
     }
 
     function testSkipCooldownOverloadStillUsesAsyncUnstake() public {
-        _deposit(100e6);
+        _deposit(100e18);
         _settle(0);
-        _withdraw(25e6, true);
+        _withdraw(25e18, true);
         assertEq(asset.balanceOf(alice), 0);
-        assertEq(strategy.totalAssets(), 75e6);
-        _settle(100e6);
+        assertEq(strategy.totalAssets(), 75e18);
+        _settle(100e18);
         vm.warp(block.timestamp + 2);
-        assertEq(unstake.finalize(vault, alice), 25e6);
+        assertEq(unstake.finalize(vault, alice), 25e18);
     }
 
     function testDirectShareWithdrawalFinalizesClaims() public {
-        _deposit(100e6);
+        _deposit(100e18);
         _settle(0);
         vm.prank(address(cdo));
-        strategy.withdraw(address(junior), address(vault), 30e6, 30e6, alice, alice);
-        assertEq(vault.balanceOf(alice), 30e6);
+        strategy.withdraw(address(junior), address(vault), 30e18, 30e18, alice, alice);
+        assertEq(vault.balanceOf(alice), 30e18);
         assertEq(strategy.lastObservedEpochId(), 1);
-        assertEq(strategy.totalAssets(), 70e6);
+        assertEq(strategy.totalAssets(), 70e18);
         assertEq(strategy.pendingAssets(), 0);
     }
 
     function testReserveWithdrawalFinalizesClaims() public {
-        _deposit(100e6);
+        _deposit(100e18);
         _settle(0);
         vm.prank(address(cdo));
-        strategy.reduceReserve(address(asset), 20e6, alice);
+        strategy.reduceReserve(address(asset), 20e18, alice);
         assertEq(strategy.pendingAssets(), 0);
-        assertEq(strategy.totalAssets(), 80e6);
+        assertEq(strategy.totalAssets(), 80e18);
         assertEq(strategy.lastObservedEpochId(), 0);
-        _settle(100e6);
+        _settle(100e18);
         vm.warp(block.timestamp + 2);
-        assertEq(unstake.finalize(vault, alice), 20e6);
+        assertEq(unstake.finalize(vault, alice), 20e18);
     }
 
     function testMergedEpochsCannotPrematurelyPoolProxyAndProxyCanBeReused() public {
-        _deposit(100e6);
+        _deposit(100e18);
         _settle(0);
-        _withdraw(20e6, false);
+        _withdraw(20e18, false);
         (, IUnstakeHandler handler) = unstake.activeRequests(address(vault), alice, 0);
         K3CooldownRequestImpl request = K3CooldownRequestImpl(address(handler));
         assertFalse(request.isClaimable());
         vault.closeEpoch();
         assertFalse(request.isClaimable(), "closed is not settled");
         asset.transfer(address(vault), asset.balanceOf(address(this)));
-        vault.settleEpoch(2, 100e6);
+        vault.settleEpoch(2, 100e18);
         assertTrue(request.isClaimable());
         // Same timestamp makes UnstakeCooldown merge this request into the existing proxy.
-        _withdraw(30e6, false);
+        _withdraw(30e18, false);
         assertFalse(request.isClaimable(), "latest epoch still pending");
-        assertEq(K3CooldownRequestImpl(address(handler)).pendingShares(), 50e6);
+        assertEq(K3CooldownRequestImpl(address(handler)).pendingShares(), 50e18);
         vm.warp(block.timestamp + 2);
         vm.expectRevert();
         unstake.finalize(vault, alice);
         assertEq(asset.balanceOf(alice), 0);
-        assertEq(vault.claimableRedeemRequest(2, address(handler)), 20e6);
-        assertEq(K3CooldownRequestImpl(address(handler)).pendingShares(), 50e6);
-        _settle(80e6);
+        assertEq(vault.claimableRedeemRequest(2, address(handler)), 20e18);
+        assertEq(K3CooldownRequestImpl(address(handler)).pendingShares(), 50e18);
+        _settle(80e18);
         assertTrue(request.isClaimable(), "all epochs settled");
-        assertEq(unstake.finalize(vault, alice), 50e6);
-        assertEq(asset.balanceOf(alice), 50e6);
+        assertEq(unstake.finalize(vault, alice), 50e18);
+        assertEq(asset.balanceOf(alice), 50e18);
         assertFalse(request.isClaimable(), "completed request");
-        _withdraw(10e6, false);
+        _withdraw(10e18, false);
         (, IUnstakeHandler reused) = unstake.activeRequests(address(vault), alice, 0);
         assertEq(address(reused), address(handler));
         assertFalse(request.isClaimable(), "reused request pending");
-        _settle(50e6);
+        _settle(50e18);
         assertTrue(request.isClaimable(), "reused request settled");
         vm.warp(block.timestamp + 2);
-        assertEq(unstake.finalize(vault, alice), 10e6);
-        assertEq(asset.balanceOf(alice), 60e6);
+        assertEq(unstake.finalize(vault, alice), 10e18);
+        assertEq(asset.balanceOf(alice), 60e18);
     }
 
     function testPendingLiquidityCannotBeWithdrawnBeforeSettlement() public {
-        _deposit(100e6);
+        _deposit(100e18);
         vm.expectRevert();
         vm.prank(address(cdo));
-        strategy.withdraw(address(junior), address(asset), 10e6, 10e6, alice, alice);
-        assertEq(strategy.pendingAssets(), 100e6);
-        assertEq(strategy.totalAssets(), 100e6);
+        strategy.withdraw(address(junior), address(asset), 10e18, 10e18, alice, alice);
+        assertEq(strategy.pendingAssets(), 100e18);
+        assertEq(strategy.totalAssets(), 100e18);
     }
 
     function testSettlementRoundingAndChangedNav() public {
-        _deposit(100e6);
+        _deposit(100e18);
         _settle(0);
-        _deposit(50e6); // Claims the first epoch, then requests the second.
-        _settle(200e6);
+        _deposit(50e18); // Claims the first epoch, then requests the second.
+        _settle(200e18);
         _finalizeDeposits();
         assertEq(strategy.pendingAssets(), 0);
         assertEq(strategy.totalAssets(), vault.convertToAssets(vault.balanceOf(address(strategy))));
-        assertApproxEqAbs(strategy.totalAssets(), 250e6, 3);
+        assertApproxEqAbs(strategy.totalAssets(), 250e18, 3);
     }
 
     function testZeroShareDepositClaimIsConsumed() public {
         _deposit(1);
         _settle(0);
         _deposit(1);
-        _settle(1_000e6);
+        _settle(1_000e18);
         assertEq(vault.maxMint(address(strategy)), 0);
         _finalizeDeposits();
         assertEq(strategy.pendingAssets(), 0);
@@ -313,27 +313,27 @@ contract K3StrategyTest is Test {
 
     function testAuthorizationAndPauseChecks() public {
         vm.expectRevert();
-        strategy.deposit(address(junior), address(asset), 1e6, 1e6, address(this));
+        strategy.deposit(address(junior), address(asset), 1e18, 1e18, address(this));
         vm.expectRevert();
-        strategy.withdraw(address(junior), address(asset), 1e6, 1e6, alice, alice);
+        strategy.withdraw(address(junior), address(asset), 1e18, 1e18, alice, alice);
         strategy.setTokenConfig(
             address(asset), ERC4626Strategy.TTokenConfig(true, true, false, false)
         );
         vm.expectRevert();
         vm.prank(address(cdo));
-        strategy.deposit(address(junior), address(asset), 1e6, 1e6, address(this));
+        strategy.deposit(address(junior), address(asset), 1e18, 1e18, address(this));
         assertEq(strategy.pendingAssets(), 0);
         vm.expectRevert();
         vm.prank(address(cdo));
-        strategy.withdraw(address(junior), address(asset), 1e6, 1e6, alice, alice);
+        strategy.withdraw(address(junior), address(asset), 1e18, 1e18, alice, alice);
         vm.expectRevert();
         strategy.initialize(address(this), address(acm), cdo, sharesCooldown, unstake);
     }
 
     function testCooldownAuthorizationAndReceiverBinding() public {
-        _deposit(100e6);
+        _deposit(100e18);
         _settle(0);
-        _withdraw(10e6, false);
+        _withdraw(10e18, false);
         (, IUnstakeHandler handler) = unstake.activeRequests(address(vault), alice, 0);
         vm.expectRevert("NotAuthorized");
         handler.finalize();
@@ -347,34 +347,34 @@ contract K3StrategyTest is Test {
     }
 
     function testDYSAccountingTrancheDepositAndRedeem() public {
-        junior.deposit(100e6, address(this));
+        junior.deposit(100e18, address(this));
         assertEq(address(cdo.accounting()), address(accounting));
-        assertEq(junior.totalAssets(), 100e6);
-        assertEq(strategy.totalAssets(), 100e6);
+        assertEq(junior.totalAssets(), 100e18);
+        assertEq(strategy.totalAssets(), 100e18);
         _settle(0);
-        junior.withdraw(40e6, alice, address(this));
-        assertEq(strategy.totalAssets(), 60e6);
-        assertEq(junior.totalAssets(), 60e6);
-        _settle(100e6);
+        junior.withdraw(40e18, alice, address(this));
+        assertEq(strategy.totalAssets(), 60e18);
+        assertEq(junior.totalAssets(), 60e18);
+        _settle(100e18);
         vm.warp(block.timestamp + 2);
-        assertEq(unstake.finalize(vault, alice), 40e6);
+        assertEq(unstake.finalize(vault, alice), 40e18);
     }
 
     function testRedeemPaysSettlementValueAfterLoss() public {
-        _deposit(100e6);
+        _deposit(100e18);
         _settle(0);
-        _withdraw(40e6, false);
+        _withdraw(40e18, false);
         (, IUnstakeHandler handler) = unstake.activeRequests(address(vault), alice, 0);
-        _settle(50e6);
+        _settle(50e18);
         uint256 expected = vault.maxWithdraw(address(handler));
         vm.warp(block.timestamp + 2);
         assertEq(unstake.finalize(vault, alice), expected);
         assertEq(asset.balanceOf(alice), expected);
-        assertApproxEqAbs(expected, 20e6, 1);
+        assertApproxEqAbs(expected, 20e18, 1);
     }
 
     function testZeroAssetRedeemClaimCompletes() public {
-        _deposit(100e6);
+        _deposit(100e18);
         _settle(0);
         _withdraw(1, false);
         _settle(1);
@@ -387,8 +387,8 @@ contract K3StrategyTest is Test {
     }
 
     function testFuzzPendingToSharesPreservesNav(uint96 first, uint96 second) public {
-        uint256 firstAmount = bound(uint256(first), 1, 100_000e6);
-        uint256 secondAmount = bound(uint256(second), 1, 100_000e6);
+        uint256 firstAmount = bound(uint256(first), 1, 100_000e18);
+        uint256 secondAmount = bound(uint256(second), 1, 100_000e18);
         _deposit(firstAmount);
         vault.closeEpoch();
         _deposit(secondAmount);
@@ -403,25 +403,25 @@ contract K3StrategyTest is Test {
     function testEpochTrackingDistinguishesClosingFromSettlement() public {
         assertEq(strategy.latestSettledEpochId(), 0);
         assertEq(strategy.lastObservedEpochId(), 0);
-        _deposit(100e6);
+        _deposit(100e18);
         vault.closeEpoch();
         assertEq(strategy.latestSettledEpochId(), 0);
-        _deposit(10e6);
+        _deposit(10e18);
         assertEq(strategy.lastObservedEpochId(), 0);
         vault.settleEpoch(1, 0);
         assertEq(strategy.latestSettledEpochId(), 1);
         assertEq(strategy.lastObservedEpochId(), 0);
         _finalizeDeposits();
         assertEq(strategy.lastObservedEpochId(), 0);
-        _deposit(10e6);
+        _deposit(10e18);
         assertEq(strategy.lastObservedEpochId(), 1);
-        _settle(100e6);
+        _settle(100e18);
         assertEq(strategy.latestSettledEpochId(), 2);
         assertEq(strategy.lastObservedEpochId(), 1);
-        _withdraw(10e6, false);
+        _withdraw(10e18, false);
         assertEq(strategy.lastObservedEpochId(), 2);
-        _settle(120e6);
-        _withdraw(10e6, true);
+        _settle(120e18);
+        _withdraw(10e18, true);
         assertEq(strategy.lastObservedEpochId(), 3);
     }
 
@@ -429,25 +429,26 @@ contract K3StrategyTest is Test {
         _prepareObservedEpoch();
         uint256 timestamp = block.timestamp;
         vm.warp(timestamp + 365 days);
-        vault.transfer(address(strategy), 1e6 - 1);
-        assertEq(strategy.totalAssets(200e6, timestamp), 200e6);
+        vault.transfer(address(strategy), 1e18 - 1);
+        assertEq(strategy.totalAssets(200e18, timestamp), 200e18);
         vault.transfer(address(strategy), 1);
         // Exactly 50 bps annualized remains below the strict "greater than" gate.
-        assertEq(strategy.totalAssets(), 201e6);
-        assertEq(strategy.totalAssets(200e6, timestamp), 200e6);
-        vault.transfer(address(strategy), 1);
-        assertEq(strategy.totalAssets(200e6, timestamp), 201e6 + 1);
+        assertEq(strategy.totalAssets(), 201e18);
+        assertEq(strategy.totalAssets(200e18, timestamp), 200e18);
+        // One APR precision unit at 200 USDe over one year requires 200_000_000 wei.
+        vault.transfer(address(strategy), 200_000_000);
+        assertEq(strategy.totalAssets(200e18, timestamp), 201e18 + 200_000_000);
         assertEq(strategy.lastObservedEpochId(), 1);
     }
 
     function testAprThresholdScalesWithElapsedTime() public {
         _prepareObservedEpoch();
         uint256 timestamp = block.timestamp;
-        vault.transfer(address(strategy), 500_000);
+        vault.transfer(address(strategy), 0.5e18);
         vm.warp(timestamp + 365 days / 2);
-        assertEq(strategy.totalAssets(200e6, timestamp), 200e6);
+        assertEq(strategy.totalAssets(200e18, timestamp), 200e18);
         vm.warp(timestamp + 365 days / 2 - 1);
-        assertEq(strategy.totalAssets(200e6, timestamp), 200_500_000);
+        assertEq(strategy.totalAssets(200e18, timestamp), 200.5e18);
     }
 
     function testNewSettlementBypassesAprFilterButClosingDoesNot() public {
@@ -455,31 +456,100 @@ contract K3StrategyTest is Test {
         uint256 timestamp = block.timestamp;
         vm.warp(timestamp + 365 days);
         vault.transfer(address(strategy), 1);
-        assertEq(strategy.totalAssets(200e6, timestamp), 200e6);
+        assertEq(strategy.totalAssets(200e18, timestamp), 200e18);
         (uint40 epoch,) = vault.closeEpoch();
         assertEq(strategy.latestSettledEpochId(), 1);
-        assertEq(strategy.totalAssets(200e6, timestamp), 200e6);
+        assertEq(strategy.totalAssets(200e18, timestamp), 200e18);
         vault.settleEpoch(epoch, vault.totalAssets());
         assertEq(strategy.latestSettledEpochId(), 2);
-        assertEq(strategy.totalAssets(200e6, timestamp), 200e6 + 1);
+        assertEq(strategy.totalAssets(200e18, timestamp), 200e18 + 1);
         assertEq(strategy.lastObservedEpochId(), 1);
     }
 
-    function testSameEpochLossIsNotFiltered() public {
+    function testSameEpochLossAboveToleranceIsNotFiltered() public {
         _prepareObservedEpoch();
         uint256 timestamp = block.timestamp;
         vm.warp(timestamp + 365 days);
         vm.prank(address(strategy));
-        vault.transfer(alice, 1);
-        assertEq(strategy.totalAssets(200e6, timestamp), 200e6 - 1);
+        vault.transfer(alice, 1 gwei + 1);
+        assertEq(strategy.totalAssets(200e18, timestamp), 200e18 - 1 gwei - 1);
     }
 
-    function testMissingAprBaselineReturnsLiveNav() public {
+    function testMissingAprBaselineReturnsLiveNavAboveTolerance() public {
         _prepareObservedEpoch();
-        vault.transfer(address(strategy), 1);
-        assertEq(strategy.totalAssets(0, block.timestamp - 1), 200e6 + 1);
-        assertEq(strategy.totalAssets(200e6, block.timestamp), 200e6 + 1);
-        assertEq(strategy.totalAssets(200e6, block.timestamp + 1), 200e6 + 1);
+        vault.transfer(address(strategy), 1 gwei + 1);
+        uint256 liveNav = 200e18 + 1 gwei + 1;
+        assertEq(strategy.totalAssets(0, block.timestamp - 1), liveNav);
+        assertEq(strategy.totalAssets(200e18, block.timestamp), liveNav);
+        assertEq(strategy.totalAssets(200e18, block.timestamp + 1), liveNav);
+    }
+
+    function testZeroTrackedNavBypassesTolerance() public {
+        _deposit(1);
+        assertEq(strategy.totalAssets(0, block.timestamp), 1);
+    }
+
+    function testSameEpochRoundingToleranceBoundaries() public {
+        _prepareObservedEpoch();
+        uint256 liveNav = strategy.totalAssets();
+        uint256[3] memory deltas = [uint256(1 gwei - 1), 1 gwei, 1 gwei + 1];
+        for (uint256 i; i < deltas.length; ++i) {
+            uint256 delta = deltas[i];
+            // No elapsed time: above-tolerance gains bypass the APR filter.
+            uint256 lowerNav = liveNav - delta;
+            uint256 higherNav = liveNav + delta;
+            assertEq(strategy.totalAssets(lowerNav, block.timestamp), i < 2 ? lowerNav : liveNav);
+            assertEq(strategy.totalAssets(higherNav, block.timestamp), i < 2 ? higherNav : liveNav);
+            if (i < 2) {
+                assertEq(strategy.totalAssets(lowerNav, block.timestamp - 1), lowerNav);
+                assertEq(strategy.totalAssets(higherNav, block.timestamp - 1), higherNav);
+                assertEq(strategy.totalAssets(lowerNav, block.timestamp + 1), lowerNav);
+                assertEq(strategy.totalAssets(higherNav, block.timestamp + 1), higherNav);
+            }
+        }
+    }
+
+    function testAboveToleranceGainStillRequiresMeaningfulApr() public {
+        _prepareObservedEpoch();
+        uint256 timestamp = block.timestamp;
+        vault.transfer(address(strategy), 1 gwei + 1);
+        vm.warp(timestamp + 365 days);
+        assertGt(strategy.totalAssets(), 200e18 + 1 gwei);
+        assertEq(strategy.totalAssets(200e18, timestamp), 200e18);
+    }
+
+    function testNewSettlementBypassesLossTolerance() public {
+        _prepareObservedEpoch();
+        uint256 timestamp = block.timestamp;
+        vm.warp(timestamp + 1);
+        vm.prank(address(strategy));
+        vault.transfer(alice, 1);
+        assertEq(strategy.totalAssets(200e18, timestamp), 200e18);
+        (uint40 epoch,) = vault.closeEpoch();
+        assertEq(strategy.totalAssets(200e18, timestamp), 200e18);
+        vault.settleEpoch(epoch, vault.totalAssets());
+        assertEq(strategy.totalAssets(200e18, timestamp), 200e18 - 1);
+    }
+
+    function testDYSToleratesAccumulatedSmallLossesUntilThreshold() public {
+        _prepareObservedEpoch();
+        uint256 anchor = accounting.lastReconciliation();
+        vm.warp(block.timestamp + 1);
+        for (uint256 i; i < 2; ++i) {
+            vm.prank(address(strategy));
+            vault.transfer(alice, 0.5 gwei);
+            vm.prank(address(junior));
+            cdo.updateAccounting();
+            assertEq(accounting.nav(), 200e18);
+            assertEq(accounting.lastReconciliation(), anchor);
+        }
+        assertEq(strategy.totalAssets(), 200e18 - 1 gwei);
+        vm.prank(address(strategy));
+        vault.transfer(alice, 1);
+        vm.prank(address(junior));
+        cdo.updateAccounting();
+        assertEq(accounting.nav(), 200e18 - 1 gwei - 1);
+        assertEq(accounting.lastReconciliation(), block.timestamp);
     }
 
     function testDYSIgnoresSmallDonationAcrossOrdinaryDeposits() public {
@@ -489,16 +559,16 @@ contract K3StrategyTest is Test {
         vault.transfer(address(strategy), 100);
         vm.prank(address(junior));
         cdo.updateAccounting();
-        assertEq(accounting.nav(), 200e6);
+        assertEq(accounting.nav(), 200e18);
         assertEq(accounting.lastReconciliation(), anchor);
-        junior.deposit(1e6, address(this));
-        assertEq(accounting.nav(), 201e6);
+        junior.deposit(1e18, address(this));
+        assertEq(accounting.nav(), 201e18);
         assertEq(accounting.lastReconciliation(), anchor);
-        assertEq(strategy.totalAssets(), 201e6 + 100);
+        assertEq(strategy.totalAssets(), 201e18 + 100);
         vm.warp(block.timestamp + 1);
         vm.prank(address(junior));
         cdo.updateAccounting();
-        assertEq(accounting.nav(), 201e6);
+        assertEq(accounting.nav(), 201e18);
         assertEq(accounting.lastReconciliation(), anchor);
         assertEq(strategy.lastObservedEpochId(), 1);
     }
@@ -506,10 +576,10 @@ contract K3StrategyTest is Test {
     function testDYSRecognizesMeaningfulDonationWithoutObservingEpoch() public {
         _prepareObservedEpoch();
         vm.warp(block.timestamp + 365 days);
-        vault.transfer(address(strategy), 2e6);
+        vault.transfer(address(strategy), 2e18);
         vm.prank(address(junior));
         cdo.updateAccounting();
-        assertEq(accounting.nav(), 202e6);
+        assertEq(accounting.nav(), 202e18);
         assertEq(accounting.lastReconciliation(), block.timestamp);
         assertEq(strategy.lastObservedEpochId(), 1);
     }
@@ -523,20 +593,20 @@ contract K3StrategyTest is Test {
         );
         vm.expectRevert();
         vm.prank(address(cdo));
-        strategy.deposit(address(junior), address(asset), 1e6, 1e6, address(this));
+        strategy.deposit(address(junior), address(asset), 1e18, 1e18, address(this));
         assertEq(strategy.lastObservedEpochId(), 1);
     }
 
     function _prepareObservedEpoch() internal {
-        asset.approve(address(vault), 100e6);
-        vault.requestDeposit(100e6, address(this), address(this));
-        junior.deposit(199e6, address(this));
+        asset.approve(address(vault), 100e18);
+        vault.requestDeposit(100e18, address(this), address(this));
+        junior.deposit(199e18, address(this));
         _settle(0);
-        vault.deposit(100e6, address(this));
-        junior.deposit(1e6, address(this));
+        vault.deposit(100e18, address(this));
+        junior.deposit(1e18, address(this));
         assertEq(strategy.lastObservedEpochId(), 1);
-        assertEq(strategy.totalAssets(), 200e6);
-        assertEq(accounting.nav(), 200e6);
+        assertEq(strategy.totalAssets(), 200e18);
+        assertEq(accounting.nav(), 200e18);
     }
 
     function testAprPairIsZero() public view {
@@ -559,31 +629,32 @@ contract K3StrategyTest is Test {
     /// baseAPR drives the DYS projection: the PPS rises between K3 settlements while the
     /// K3 NAV is flat, so a mid-epoch deposit gets fewer shares. baseAPRProjected is UI-only.
     function testBaseAprRaisesPriceForMidEpochDeposits() public {
-        junior.deposit(100e6, address(this));
-        senior.deposit(100e6, address(this));
+        junior.deposit(100e18, address(this));
+        senior.deposit(100e18, address(this));
         _setBaseAprs(0.1e12, 0.2e12);
 
-        uint256 juniorSharesBefore = junior.previewDeposit(10e6);
-        uint256 seniorSharesBefore = senior.previewDeposit(10e6);
+        uint256 juniorSharesBefore = junior.previewDeposit(10e18);
+        uint256 seniorSharesBefore = senior.previewDeposit(10e18);
         vm.warp(block.timestamp + 30 days);
 
-        assertEq(strategy.totalAssets(), 200e6, "K3 NAV unchanged mid-epoch");
-        assertGt(junior.totalAssets(), 100e6, "Junior projected NAV grows");
-        assertGt(senior.totalAssets(), 100e6, "Senior projected NAV grows");
-        assertLt(junior.previewDeposit(10e6), juniorSharesBefore, "Junior deposit pays projected price");
-        assertLt(senior.previewDeposit(10e6), seniorSharesBefore, "Senior deposit pays projected price");
+        assertEq(strategy.totalAssets(), 200e18, "K3 NAV unchanged mid-epoch");
+        assertGt(junior.totalAssets(), 100e18, "Junior projected NAV grows");
+        assertGt(senior.totalAssets(), 100e18, "Senior projected NAV grows");
+        assertLt(junior.previewDeposit(10e18), juniorSharesBefore, "Junior deposit pays projected price");
+        assertLt(senior.previewDeposit(10e18), seniorSharesBefore, "Senior deposit pays projected price");
 
         // Projection follows the conservative baseAPR: the total projected gain is
-        // 200e6 * 10% * 30/365 (no performance fee in this setup).
-        uint256 tvl = 200e6;
+        // 200e18 * 10% * 30/365 (no performance fee in this setup).
+        uint256 tvl = 200e18;
+        // A one-unit truncation of the 1e18-scaled index costs up to tvl / 1e18 wei.
         uint256 expectedGain = tvl * 30 days * 0.1e12 / (365 days * 1e12);
-        assertApproxEqAbs(junior.totalAssets() + senior.totalAssets(), 200e6 + expectedGain, 2);
+        assertApproxEqAbs(junior.totalAssets() + senior.totalAssets(), 200e18 + expectedGain, tvl / 1e18 + 2);
     }
 
     /// Redemptions pay the unprojected price; the unpaid Senior projection goes back to Juniors.
     function testConservativeRedemptionPaysUnprojectedPrice() public {
-        junior.deposit(100e6, address(this));
-        senior.deposit(100e6, address(this));
+        junior.deposit(100e18, address(this));
+        senior.deposit(100e18, address(this));
         _settle(0);
         _setBaseAprs(0.1e12, 0.2e12);
         vm.warp(block.timestamp + 30 days);
@@ -592,8 +663,8 @@ contract K3StrategyTest is Test {
         uint256 projectedValue = senior.convertToAssets(half);
         uint256 redeemValue = senior.previewRedeem(half);
         assertGt(projectedValue, redeemValue + 1, "projection excluded from exits");
-        assertApproxEqAbs(redeemValue, 50e6, 2, "Senior exits at unprojected NAV");
-        assertApproxEqAbs(cdo.totalAssetsUnprojected(address(junior)), 100e6, 2);
+        assertApproxEqAbs(redeemValue, 50e18, 2, "Senior exits at unprojected NAV");
+        assertApproxEqAbs(cdo.totalAssetsUnprojected(address(junior)), 100e18, 2);
 
         uint256 juniorProjectedBefore = junior.totalAssets();
         senior.redeem(half, alice, address(this));
@@ -601,21 +672,21 @@ contract K3StrategyTest is Test {
         assertApproxEqAbs(vault.convertToAssets(K3CooldownRequestImpl(address(handler)).pendingShares()), redeemValue, 2);
         // Only the unprojected value leaves: real NAV drops by exactly redeemValue.
         uint256 realAfter = cdo.totalAssetsUnprojected(address(junior)) + cdo.totalAssetsUnprojected(address(senior));
-        assertApproxEqAbs(realAfter, 200e6 - redeemValue, 2, "real value out = unprojected price");
-        assertApproxEqAbs(strategy.totalAssets(), 200e6 - redeemValue, 2);
+        assertApproxEqAbs(realAfter, 200e18 - redeemValue, 2, "real value out = unprojected price");
+        assertApproxEqAbs(strategy.totalAssets(), 200e18 - redeemValue, 2);
         // The exit's unpaid projection goes back to Junior real NAV; Juniors do not fund the exit.
-        assertApproxEqAbs(cdo.totalAssetsUnprojected(address(junior)), 100e6, 2);
+        assertApproxEqAbs(cdo.totalAssetsUnprojected(address(junior)), 100e18, 2);
         assertEq(junior.totalAssets(), juniorProjectedBefore);
     }
 
     function testConservativeJuniorExitsPreserveLivePriceAndDepositQuote() public {
-        junior.deposit(100e6, address(this));
-        senior.deposit(100e6, address(this));
+        junior.deposit(100e18, address(this));
+        senior.deposit(100e18, address(this));
         _settle(0);
         _setBaseAprs(0.1e12, 0.2e12);
         vm.warp(block.timestamp + 30 days);
 
-        uint256 quoteBefore = junior.previewDeposit(10e6);
+        uint256 quoteBefore = junior.previewDeposit(10e18);
         uint256 shareUnit = junior.balanceOf(address(this)) / 100;
         uint256 liveValueBefore = junior.convertToAssets(shareUnit);
         assertGt(liveValueBefore, junior.previewRedeem(shareUnit), "positive Junior projection");
@@ -625,19 +696,19 @@ contract K3StrategyTest is Test {
             uint256 settledValue = junior.previewRedeem(shares);
             assertApproxEqAbs(junior.redeem(shares, alice, address(this)), settledValue, 1);
             assertApproxEqAbs(junior.convertToAssets(shareUnit), liveValueBefore, 1, "live price preserved");
-            assertApproxEqAbs(junior.previewDeposit(10e6), quoteBefore, 2e12, "deposit quote preserved");
-            assertApproxEqAbs(junior.previewRedeem(shareUnit), 1e6, 1, "settled price preserved");
+            assertApproxEqAbs(junior.previewDeposit(10e18), quoteBefore, 2e12, "deposit quote preserved");
+            assertApproxEqAbs(junior.previewRedeem(shareUnit), 1e18, 1, "settled price preserved");
         }
-        asset.mint(address(this), 10e6);
-        assertApproxEqAbs(junior.deposit(10e6, alice), quoteBefore, 2e12, "new depositor receives fair shares");
+        asset.mint(address(this), 10e18);
+        assertApproxEqAbs(junior.deposit(10e18, alice), quoteBefore, 2e12, "new depositor receives fair shares");
     }
 
     /// If baseAPR overestimates K3's realized yield, reconciliation unwinds the projection for both
     /// tranches and splits the realized PnL. Mid-epoch depositors who paid the projected price lose
     /// value, which is why baseAPR has to be conservative.
     function testOverOptimisticBaseAprIsTruedUpAtSettlement() public {
-        junior.deposit(100e6, address(this));
-        senior.deposit(100e6, address(this));
+        junior.deposit(100e18, address(this));
+        senior.deposit(100e18, address(this));
         _settle(0);
         _finalizeDeposits();
         _setBaseAprs(0.1e12, 0.2e12);
@@ -645,28 +716,28 @@ contract K3StrategyTest is Test {
 
         // A mid-epoch Junior deposit pays the projected price.
         address bob = address(0xB0B);
-        asset.mint(bob, 10e6);
+        asset.mint(bob, 10e18);
         vm.startPrank(bob);
-        asset.approve(address(junior), 10e6);
-        junior.deposit(10e6, bob);
+        asset.approve(address(junior), 10e18);
+        junior.deposit(10e18, bob);
         vm.stopPrank();
 
         uint256 juniorProjected = junior.totalAssets();
         uint256 seniorProjected = senior.totalAssets();
-        assertGt(juniorProjected + seniorProjected, 210e6 + 1e6, "projected ~0.82% over 30 days");
+        assertGt(juniorProjected + seniorProjected, 210e18 + 1e18, "projected ~0.82% over 30 days");
 
-        // K3 settles with a 0.1% real gain on the invested 200e6, well below the projection.
-        // Bob's 10e6 is still a pending request, so it stays at par.
-        _settle(200.2e6);
+        // K3 settles with a 0.1% real gain on the invested 200e18, well below the projection.
+        // Bob's 10e18 is still a pending request, so it stays at par.
+        _settle(200.2e18);
         accounting.onAprChanged();
 
         uint256 realNav = strategy.totalAssets();
-        assertApproxEqAbs(realNav, 210.2e6, 1);
+        assertApproxEqAbs(realNav, 210.2e18, 1);
         assertApproxEqAbs(junior.totalAssets() + senior.totalAssets(), realNav, 2, "trued up to the real NAV");
         assertLt(junior.totalAssets(), juniorProjected, "Junior projection unwound");
         assertLt(senior.totalAssets(), seniorProjected, "Senior projection unwound");
-        assertGe(senior.totalAssets(), 100e6, "Seniors keep principal");
-        assertLt(junior.convertToAssets(junior.balanceOf(bob)), 10e6, "mid-epoch depositor overpaid");
+        assertGe(senior.totalAssets(), 100e18, "Seniors keep principal");
+        assertLt(junior.convertToAssets(junior.balanceOf(bob)), 10e18, "mid-epoch depositor overpaid");
     }
 
     /// Match K3's benchmark mode and 1.5% bonus, with no active sUSDe distribution.
@@ -687,55 +758,59 @@ contract K3StrategyTest is Test {
         assertEq(target, 0.015e12);
         assertEq(base, target, "unset base override uses benchmark");
 
-        junior.deposit(100e6, address(this));
-        senior.deposit(100e6, address(this));
+        junior.deposit(100e18, address(this));
+        senior.deposit(100e18, address(this));
         _settle(0);
         _finalizeDeposits();
         accounting.onAprChanged();
         vm.warp(block.timestamp + 30 days);
 
-        uint256 benchmarkGain = uint256(100e6) * 30 days * 0.015e12 / (365 days * 1e12);
-        assertApproxEqAbs(senior.totalAssets(), 100e6 + benchmarkGain, 2);
+        // Allow one index precision unit on 100 USDe, plus asset rounding.
+        uint256 projectionTolerance = 102;
+        uint256 benchmarkGain = uint256(100e18) * 30 days * 0.015e12 / (365 days * 1e12);
+        assertApproxEqAbs(senior.totalAssets(), 100e18 + benchmarkGain, projectionTolerance);
         if (checkpointBeforeSettlement) {
             accounting.onAprChanged();
-            assertApproxEqAbs(accounting.srtPnLBenchmark(), benchmarkGain, 2);
+            assertApproxEqAbs(accounting.srtPnLBenchmark(), benchmarkGain, projectionTolerance);
         }
         uint256 reconciliationBefore = accounting.lastReconciliation();
         // Only 0.02 assets earned versus approximately 0.1233 owed to Senior.
-        _settle(200.02e6);
-        assertApproxEqAbs(senior.totalAssets(), 100e6 + benchmarkGain, 2, "view includes idle benchmark accrual");
+        _settle(200.02e18);
+        assertApproxEqAbs(senior.totalAssets(), 100e18 + benchmarkGain, projectionTolerance, "view includes idle benchmark accrual");
         accounting.onAprChanged();
 
         assertGt(accounting.lastReconciliation(), reconciliationBefore);
-        assertApproxEqAbs(strategy.totalAssets(), 200.02e6, 2);
-        assertApproxEqAbs(senior.totalAssets(), 100e6 + benchmarkGain, 2, "Senior retains benchmark gain");
-        assertApproxEqAbs(junior.totalAssets(), 100.02e6 - benchmarkGain, 3, "Junior covers shortfall");
-        assertLt(junior.totalAssets(), 100e6);
+        assertApproxEqAbs(strategy.totalAssets(), 200.02e18, 2);
+        assertApproxEqAbs(senior.totalAssets(), 100e18 + benchmarkGain, projectionTolerance, "Senior retains benchmark gain");
+        assertApproxEqAbs(junior.totalAssets(), 100.02e18 - benchmarkGain, projectionTolerance + 1, "Junior covers shortfall");
+        assertLt(junior.totalAssets(), 100e18);
         assertApproxEqAbs(junior.totalAssets() + senior.totalAssets(), strategy.totalAssets(), 2);
         assertEq(accounting.srtPnLBenchmark(), 0, "benchmark accumulator resets at settlement");
     }
 
     function testBenchmarkSettlementAccruesOnlySinceLastCheckpoint() public {
         _setUp(true, 0.015e12);
-        junior.deposit(100e6, address(this));
-        senior.deposit(100e6, address(this));
+        junior.deposit(100e18, address(this));
+        senior.deposit(100e18, address(this));
         _settle(0);
         _finalizeDeposits();
         accounting.onAprChanged();
 
         vm.warp(block.timestamp + 15 days);
         accounting.onAprChanged();
-        uint256 firstGain = uint256(100e6) * 15 days * 0.015e12 / (365 days * 1e12);
-        assertApproxEqAbs(accounting.srtPnLBenchmark(), firstGain, 2);
-        uint256 secondGain = (100e6 + firstGain) * 15 days * 0.015e12 / (365 days * 1e12);
-        uint256 expectedSenior = 100e6 + firstGain + secondGain;
+        // Two accrual intervals compound index truncation on approximately 100 USDe.
+        uint256 projectionTolerance = 205;
+        uint256 firstGain = uint256(100e18) * 15 days * 0.015e12 / (365 days * 1e12);
+        assertApproxEqAbs(accounting.srtPnLBenchmark(), firstGain, 102);
+        uint256 secondGain = (100e18 + firstGain) * 15 days * 0.015e12 / (365 days * 1e12);
+        uint256 expectedSenior = 100e18 + firstGain + secondGain;
         vm.warp(block.timestamp + 15 days);
-        _settle(200.02e6);
-        assertApproxEqAbs(senior.totalAssets(), expectedSenior, 3, "view accrues only remaining interval");
+        _settle(200.02e18);
+        assertApproxEqAbs(senior.totalAssets(), expectedSenior, projectionTolerance, "view accrues only remaining interval");
         accounting.onAprChanged();
 
-        assertApproxEqAbs(senior.totalAssets(), expectedSenior, 3);
-        assertApproxEqAbs(junior.totalAssets(), 200.02e6 - expectedSenior, 4);
+        assertApproxEqAbs(senior.totalAssets(), expectedSenior, projectionTolerance);
+        assertApproxEqAbs(junior.totalAssets(), 200.02e18 - expectedSenior, projectionTolerance + 1);
         assertApproxEqAbs(junior.totalAssets() + senior.totalAssets(), strategy.totalAssets(), 2);
         assertEq(accounting.srtPnLBenchmark(), 0);
         uint256 seniorAfter = senior.totalAssets();
@@ -747,8 +822,8 @@ contract K3StrategyTest is Test {
         _setUp(true, 0.015e12);
         assertTrue(accounting.useBenchmarkProjection());
         assertTrue(senior.useConservativeRedemptionPrice());
-        junior.deposit(100e6, address(this));
-        senior.deposit(100e6, address(this));
+        junior.deposit(100e18, address(this));
+        senior.deposit(100e18, address(this));
         _settle(0);
         _finalizeDeposits();
         accounting.onAprChanged();
@@ -757,7 +832,7 @@ contract K3StrategyTest is Test {
         uint256 half = senior.balanceOf(address(this)) / 2;
         uint256 redeemValue = senior.previewRedeem(half);
         assertGt(senior.convertToAssets(half), redeemValue + 1, "exclude benchmark projection from exit");
-        assertApproxEqAbs(redeemValue, 50e6, 2);
+        assertApproxEqAbs(redeemValue, 50e18, 2);
         uint256 juniorRealBefore = cdo.totalAssetsUnprojected(address(junior));
         senior.redeem(half, alice, address(this));
 
@@ -766,23 +841,23 @@ contract K3StrategyTest is Test {
         assertApproxEqAbs(
             vault.convertToAssets(K3CooldownRequestImpl(address(handler)).pendingShares()), redeemValue, 2
         );
-        assertApproxEqAbs(strategy.totalAssets(), 200e6 - redeemValue, 2);
+        assertApproxEqAbs(strategy.totalAssets(), 200e18 - redeemValue, 2);
         assertApproxEqAbs(
             cdo.totalAssetsUnprojected(address(junior)), juniorRealBefore, 2, "Junior does not fund exit projection"
         );
         assertEq(accounting.srtPaidProjected(), 0, "no projected yield paid to exiting Senior");
 
-        _settle(200e6);
+        _settle(200e18);
         vm.warp(block.timestamp + 2);
         assertApproxEqAbs(unstake.finalize(vault, alice), redeemValue, 2);
         assertApproxEqAbs(asset.balanceOf(alice), redeemValue, 2);
-        assertApproxEqAbs(strategy.totalAssets() + asset.balanceOf(alice), 200e6, 2, "real assets conserved");
+        assertApproxEqAbs(strategy.totalAssets() + asset.balanceOf(alice), 200e18, 2, "real assets conserved");
     }
 
     function _prepareBenchmarkExit(bool conservative) internal {
         _setUp(true, 0.015e12, conservative);
-        junior.deposit(100e6, address(this));
-        senior.deposit(100e6, address(this));
+        junior.deposit(100e18, address(this));
+        senior.deposit(100e18, address(this));
         _settle(0);
         _finalizeDeposits();
         accounting.onAprChanged();
@@ -799,11 +874,11 @@ contract K3StrategyTest is Test {
         assertApproxEqAbs(remainingBenchmark, benchmarkBefore / 2, 1);
         assertApproxEqAbs(accounting.srtPnLProjected(), remainingBenchmark, 1);
 
-        _settle(200.02e6);
+        _settle(200.02e18);
         accounting.onAprChanged();
-        assertApproxEqAbs(senior.totalAssets(), 50e6 + remainingBenchmark, 3);
+        assertApproxEqAbs(senior.totalAssets(), 50e18 + remainingBenchmark, 3);
         assertApproxEqAbs(junior.totalAssets(), strategy.totalAssets() - senior.totalAssets(), 2);
-        assertGt(junior.totalAssets(), 99.95e6, "Junior retains the exiting holder's forfeited benchmark");
+        assertGt(junior.totalAssets(), 99.95e18, "Junior retains the exiting holder's forfeited benchmark");
     }
 
     function testBenchmarkRepeatedExitsScaleRemainingEntitlement() public {
@@ -821,16 +896,16 @@ contract K3StrategyTest is Test {
         uint256 shares = senior.balanceOf(address(this));
         senior.redeem(shares * 999 / 1000, alice, address(this));
         assertApproxEqAbs(accounting.srtPnLBenchmark(), benchmarkBefore / 1000, 2);
-        _settle(200.000001e6);
+        _settle(200.000001e18);
         accounting.onAprChanged();
-        assertApproxEqAbs(senior.totalAssets(), 0.1e6 + benchmarkBefore / 1000, 3);
+        assertApproxEqAbs(senior.totalAssets(), 0.1e18 + benchmarkBefore / 1000, 3);
     }
 
     function testBenchmarkNonConservativeExitPreservesPaidEntitlement() public {
         _prepareBenchmarkExit(false);
         uint256 benchmarkBefore = accounting.srtPnLBenchmark();
         uint256 redeemValue = senior.previewRedeem(senior.balanceOf(address(this)) / 2);
-        assertGt(redeemValue, 50e6);
+        assertGt(redeemValue, 50e18);
         senior.redeem(senior.balanceOf(address(this)) / 2, alice, address(this));
         assertEq(accounting.srtPnLBenchmark(), benchmarkBefore);
         assertGt(accounting.srtPaidProjected(), 0);
@@ -842,7 +917,7 @@ contract K3StrategyTest is Test {
         accounting.setValuationPrice(0.8e18);
         uint256 benchmarkBefore = accounting.srtPnLBenchmark();
         uint256 seniorEffective = cdo.totalAssetsUnprojected(address(senior));
-        assertApproxEqAbs(seniorEffective, 125e6, 2);
+        assertApproxEqAbs(seniorEffective, 125e18, 2);
         // Exercise the accounting split directly, bypassing valuation grace-period restrictions.
         vm.prank(address(cdo));
         accounting.updateBalanceFlow(0, 0, 0, seniorEffective / 2);
@@ -851,16 +926,16 @@ contract K3StrategyTest is Test {
 
     function testBenchmarkUnfundedProjectionStillForfeitsEntitlement() public {
         _setUp(true, 0.015e12);
-        junior.deposit(100e6, address(this));
-        senior.deposit(100e6, address(this));
+        junior.deposit(100e18, address(this));
+        senior.deposit(100e18, address(this));
         _settle(0);
         _finalizeDeposits();
         accounting.onAprChanged();
         // Leave Junior at its protected floor and mirror the outflow in strategy NAV.
         vm.prank(address(cdo));
-        accounting.updateBalanceFlow(0, 99e6, 0, 0);
+        accounting.updateBalanceFlow(0, 99e18, 0, 0);
         vm.prank(address(strategy));
-        vault.transfer(alice, 99e6);
+        vault.transfer(alice, 99e18);
         vm.warp(block.timestamp + 30 days);
         accounting.onAprChanged();
         assertEq(accounting.srtPnLProjected(), 0);
