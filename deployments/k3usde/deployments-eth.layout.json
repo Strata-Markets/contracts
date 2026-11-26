@@ -322,6 +322,13 @@
         "name": "pending",
         "size": 8,
         "type": "bool"
+      },
+      {
+        "slot": "6",
+        "position": 0,
+        "name": "latestRequestId",
+        "size": 256,
+        "type": "uint256"
       }
     ]
   },

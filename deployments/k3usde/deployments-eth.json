@@ -176,14 +176,24 @@
     "id": "K3CooldownRequestImpl",
     "name": "K3CooldownRequestImpl",
     "main": "./0xc/hardhat/K3CooldownRequestImpl/K3CooldownRequestImpl.ts",
-    "bytecodeHash": "0xec733373d0e0f444c6b924eb383dd57549bf3727600d34d9dc86cddd1c2aa18d",
-    "address": "0xE4b3f36b96582A0C13a652b3403f551b999426C5",
-    "block": 26272379,
-    "tx": "0xe54ea8759382eda02f9f337bedafc2037619367d687d989523192a879194cfa9",
-    "gas": 604842,
+    "bytecodeHash": "0xb6374379d4d1c80d038a2bdbafccb10822414c139bfe301b8c48ae499a91b573",
+    "address": "0xD8267D9cf9E3E860977a1A2C3A3C0832bAe32c98",
+    "block": 26502442,
+    "tx": "0x14aecf6fc43d877926dab7d20d7f828392e5f885dd251a35d069a5baa28169ca",
+    "gas": 660271,
     "deployer": "0x296400D87BE5cFB63C5025904cD006EBB23d15d5",
-    "timestamp": 1792963681,
-    "verified": "Fail - Unable to verify. Compiled contract deployment bytecode does NOT match the transaction deployment bytecode."
+    "timestamp": 1795733076,
+    "verified": "2026-11-26T22:45:40.887Z",
+    "history": [
+      {
+        "main": "./0xc/hardhat/K3CooldownRequestImpl/K3CooldownRequestImpl.ts",
+        "address": "0xE4b3f36b96582A0C13a652b3403f551b999426C5",
+        "block": 26272379,
+        "tx": "0xe54ea8759382eda02f9f337bedafc2037619367d687d989523192a879194cfa9",
+        "gas": 604842,
+        "verified": "Fail - Unable to verify. Compiled contract deployment bytecode does NOT match the transaction deployment bytecode."
+      }
+    ]
   },
   {
     "id": "K3CooldownRequestImpl/beacon",
@@ -216,15 +226,26 @@
     "name": "K3Strategy",
     "immutablesKey": "0x333333c5DEF8368C3fCc9c378cedc0f709Fa5ECB",
     "main": "./0xc/hardhat/K3Strategy/K3Strategy.ts",
-    "bytecodeHash": "0xebf5472e4244b9e7c25bcc664b1e939c3339fadaa1021418f2159940b1e5bd4c",
+    "bytecodeHash": "0x606713f56036176e8f475641327f19f8967432f04a9bd1aa77a13e42387deb91",
     "address": "0x4Cf383a883A20786C4cBc4AaE36a8DA1ab1372a9",
-    "block": 26272405,
-    "tx": "0xc636b701ed2e1a71b21702225eb710bed733c9b424dc8964217965639af54617",
-    "gas": 3030538,
+    "block": 26502443,
+    "tx": "0x6cbdc73af2e65e301be238e1ebaa8be912cdf7b5603ce6e91c3f70dc38859733",
+    "gas": 3041980,
     "deployer": "0x296400D87BE5cFB63C5025904cD006EBB23d15d5",
-    "timestamp": 1792964004,
-    "implementation": "0x5033576481D90ABaA9DfE88D57cD52ff3e1925FB",
-    "verified": "2026-10-25T21:33:41.868Z"
+    "timestamp": 1795733089,
+    "implementation": "0x2b6147431C343f5cdF7EBF54eCC6E4F44D80B18b",
+    "verified": "2026-11-26T22:45:56.998Z",
+    "history": [
+      {
+        "immutablesKey": "0x333333c5DEF8368C3fCc9c378cedc0f709Fa5ECB",
+        "main": "./0xc/hardhat/K3Strategy/K3Strategy.ts",
+        "address": "0x5033576481D90ABaA9DfE88D57cD52ff3e1925FB",
+        "block": 26272405,
+        "tx": "0xc636b701ed2e1a71b21702225eb710bed733c9b424dc8964217965639af54617",
+        "gas": 3030538,
+        "verified": "2026-10-25T21:33:41.868Z"
+      }
+    ]
   },
   {
     "id": "K3StrategyProxy",
@@ -238,7 +259,7 @@
     "deployer": "0x296400D87BE5cFB63C5025904cD006EBB23d15d5",
     "timestamp": 1792964029,
     "verified": "2026-10-25T21:40:54.456Z",
-    "proxyFor": "0x5033576481D90ABaA9DfE88D57cD52ff3e1925FB"
+    "proxyFor": "0x2b6147431C343f5cdF7EBF54eCC6E4F44D80B18b"
   },
   {
     "id": "K3StrategyProxyAdmin",
