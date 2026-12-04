@@ -23,9 +23,9 @@ export const K3Tranche = <ICDO> {
         depositsEnabled: true,
         withdrawalsEnabled: true,
         sharesCooldown: [
-            { covPct: 10, feeBps: 0, lock: '14days' },
-            { covPct: 25, feeBps: 7.5, lock: '7days' },
-            { covPct: 0, feeBps: 15, lock: 0 },
+            { covPct: 10, feeBps: 0, lock: '28days' },
+            { covPct: 25, feeBps: 0, lock: '14days' },
+            { covPct: 0, feeBps: 0, lock: '7days' },
         ],
     },
     srt: {
@@ -35,8 +35,8 @@ export const K3Tranche = <ICDO> {
         withdrawalsEnabled: true,
         sharesCooldown: [
             { covPct: 10, feeBps: 0, lock: 0 },
-            { covPct: 25, feeBps: 2, lock: 0 },
-            { covPct: 0, feeBps: 4, lock: 0 },
+            { covPct: 25, feeBps: 0, lock: 0 },
+            { covPct: 0, feeBps: 0, lock: 0 },
         ],
     },
     accounts: {},
