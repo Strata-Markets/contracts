@@ -57,7 +57,10 @@ const Tokens = {
     uniBTC: {
         address: '0x004e9c3ef86bc1ca1f0bb5c7662861ee93350568',
         decimals: 8,
-    }
+    },
+    // Nara
+    NaraUSD: { address: Addresses.eth.NaraUSD, decimals: 18 },
+    NaraUSDPlus: { address: Addresses.eth.NaraUSDPlus, decimals: 18 },
 } as Record<string, Partial<IToken>>;
 
 export const Eth: IPlatform = {

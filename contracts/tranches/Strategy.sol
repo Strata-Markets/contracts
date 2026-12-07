@@ -15,7 +15,7 @@ abstract contract Strategy is IStrategy, CDOComponent {
     address public immutable baseAsset;
     uint8 public immutable baseAssetDecimals;
     // Backing storage for shareToken(); private so subclasses can override the getter.
-    address private immutable _shareToken;
+    address internal immutable _shareToken;
     uint8 public immutable shareTokenDecimals;
 
     constructor(address baseAsset_, address shareToken_) {

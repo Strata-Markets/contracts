@@ -8,6 +8,7 @@ import { MROXDeployments } from './MROXDeployments';
 import { NeutrlDeployments } from './NeutrlDeployments';
 import { SaturnDeployments } from './SaturnDeployments';
 import { NestOpalDeployments } from './NestOpalDeployments';
+import { NaraDeployments } from './NaraDeployments';
 
 export namespace DeploymentsTypes {
     export type CDOs = {
@@ -21,6 +22,7 @@ export namespace DeploymentsTypes {
         mrox: MROXDeployments;
         saturn: SaturnDeployments;
         nestopal: NestOpalDeployments;
+        nara: NaraDeployments;
     };
 
     export const Tranches = {
@@ -34,5 +36,6 @@ export namespace DeploymentsTypes {
         mrox: MROXDeployments,
         saturn: SaturnDeployments,
         nestopal: NestOpalDeployments,
+        nara: NaraDeployments,
     };
 }

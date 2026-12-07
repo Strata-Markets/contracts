@@ -51,5 +51,10 @@ export interface ITestHelper {
 
     getSanityAprTarget?(): [min: number, max: number]
     getSanityAprBase?(): [min: number, max: number]
+
+    // Returns the vesting tolerance in base-asset wei for the unstake round-trip comparison.
+    // Override when the underlying token actively vests on the fork, causing small drifts
+    // between previewRedeem and the actual cooldownShares amount.
+    getVestingTolerance?(): bigint
 }
 

@@ -4,13 +4,13 @@ pragma solidity ^0.8.28;
 import {IsNUSD} from "./IsNUSD.sol";
 import {IsUSDe} from "../ethena/IsUSDe.sol";
 import {IStrategyAprPairProvider} from "../../interfaces/IAprPairFeed.sol";
+import {VestingAprProviderLib} from "../../oracles/providers/VestingAprProviderLib.sol";
 
 /**
  * @title sNUSD AprPairProvider
  * @notice Fetches target APR from Ethena's sUSDe and base APR from Neutrl's sNUSD
  */
 contract sNUSDAprPairProvider is IStrategyAprPairProvider {
-    uint256 constant SECONDS_PER_YEAR = 31_536_000;
     uint256 constant VESTING_PERIOD_sUSDe = 8 hours;
 
     IsUSDe public immutable sUSDe;
@@ -29,53 +29,25 @@ contract sNUSDAprPairProvider is IStrategyAprPairProvider {
 
     /**
      * @notice Calculates the target APR based on Ethena's sUSDe vesting
-     * @dev Uses the same calculation as sUSDeAprPairProvider's getAPRbase
-     * @return The target APR as an int64, scaled by 1e12 (12 decimal places)
      */
     function getAPRtarget() public view returns (int64) {
-        uint256 t1 = block.timestamp;
-        uint256 t0 = sUSDe.lastDistributionTimestamp();
-        uint256 deltaT = t1 - t0;
-
-        if (deltaT >= VESTING_PERIOD_sUSDe) {
-            // No active vesting
-            return 0;
-        }
-
-        uint256 unvestedAmount = sUSDe.getUnvestedAmount();
-        uint256 totalAssets = sUSDe.totalAssets();
-
-        uint256 apr = unvestedAmount * SECONDS_PER_YEAR * 1e18
-            / (VESTING_PERIOD_sUSDe - deltaT)
-            / totalAssets;
-
-        return int64(int256(apr * 1e12 / 1e18));
+        return VestingAprProviderLib.getApr(
+            sUSDe.lastDistributionTimestamp(),
+            VESTING_PERIOD_sUSDe,
+            sUSDe.getUnvestedAmount(),
+            sUSDe.totalAssets()
+        );
     }
 
     /**
      * @notice Calculates the base APR for sNUSD based on the current vesting amount
-     * @dev sNUSD has a configurable vesting period, unlike sUSDe's fixed 8 hours
-     * @return The base APR as an int64, scaled by 1e12 (12 decimal places)
      */
     function getAPRbase() public view returns (int64) {
-        uint256 vestingPeriod = sNUSD.vestingPeriod();
-        uint256 t1 = block.timestamp;
-        uint256 t0 = sNUSD.lastDistributionTimestamp();
-        uint256 deltaT = t1 - t0;
-
-        if (deltaT >= vestingPeriod) {
-            // No active vesting
-            return 0;
-        }
-
-        uint256 unvestedAmount = sNUSD.getUnvestedAmount();
-        uint256 totalAssets = sNUSD.totalAssets();
-
-        uint256 apr = unvestedAmount * SECONDS_PER_YEAR * 1e18
-            / (vestingPeriod - deltaT)
-            / totalAssets;
-
-        return int64(int256(apr * 1e12 / 1e18));
+        return VestingAprProviderLib.getApr(
+            sNUSD.lastDistributionTimestamp(),
+            sNUSD.vestingPeriod(),
+            sNUSD.getUnvestedAmount(),
+            sNUSD.totalAssets()
+        );
     }
 }
-

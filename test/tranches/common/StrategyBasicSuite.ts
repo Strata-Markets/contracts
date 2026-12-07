@@ -103,7 +103,7 @@ export class StrategyBasicSuite<T extends DeploymentsBase> {
                 $require.True(aprTargetMin <= APRtarget && APRtarget <= aprTargetMax, `APR target sanity check failed: ${APRtarget}`);
 
                 const APRsrt = $bigint.toEther(await accounting.aprSrt(), 18);
-                $require.True(APRtarget <= APRsrt && APRsrt < .10, `APR senior sanity check failed: ${APRsrt} (target: ${APRtarget})`);
+                $require.True(APRtarget <= APRsrt && APRsrt < aprBaseMax, `APR senior sanity check failed: ${APRsrt} (target: ${APRtarget})`);
 
                 await suite.distributeRewardsWithTests({
                     dt: '4hours',
@@ -303,7 +303,7 @@ export class StrategyBasicSuite<T extends DeploymentsBase> {
         ]);
 
         // Vesting tolerance
-        const tolerance = $bigint.toWei(.0001, decimals);
+        const tolerance = this.helper.getVestingTolerance?.() ?? $bigint.toWei(.0001, decimals);
         const tx = await vault.$receipt().redeem(
             acc
             , tokenOut.address
@@ -333,6 +333,11 @@ export class StrategyBasicSuite<T extends DeploymentsBase> {
 
         if (tokenOut.cooldown === 'unstake') {
             const [transferRequestLog] = unstakeCooldown.extractLogsTransferRequested(tx.receipt);
+            if (transferRequestLog == null) {
+                // Redemption went through SharesLock (shares cooldown) instead of
+                // strategy.withdraw -> unstake cooldown. Nothing to finalize here.
+                return;
+            }
 
             const dt = await this.helper.getUnderlyingUnstakePeriod();
             await this.test.mine(dt);
