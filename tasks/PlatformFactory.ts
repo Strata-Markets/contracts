@@ -52,11 +52,11 @@ export namespace PlatformFactory {
         // }
 
         const CtorDeployments = DeploymentsTypes.Tranches[params.cdo];
-
+        const owner = params.accounts === 'operator' ? accounts.safe.operator : accounts.timelock.admin;
         const depl = new CtorDeployments({
             client,
             deployer: accounts.deployer as EoAccount,
-            owner: accounts.timelock.admin,
+            owner: owner,
             deployments: params?.deployments,
             whenUpgradeRequired: params?.whenUpgradeRequired,
             accounts,
@@ -67,7 +67,7 @@ export namespace PlatformFactory {
         return {
             tranches: depl as any as DeploymentsTypes.CDOs[TKey],
             client,
-            owner: params.accounts === 'operator' ? accounts.safe.operator : accounts.timelock.admin,
+            owner: owner,
             deployer: accounts.deployer,
         }
     }

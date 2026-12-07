@@ -1123,30 +1123,27 @@ export abstract class DeploymentsBase<T extends ICdoDeploymentsBase = any> {
             },
             updater: async (sharesCooldown) => {
 
-                const owner = await sharesCooldown.owner();
-                const isTest = this.client.platform === 'hardhat';
-                if (!isTest) {
-                    if ($address.eq(owner, this.owner.address) === false) {
-                        l`Unknown owner. Can't configure at this stage`;
-                        return;
+                const owner = await this.getAccountOwner(sharesCooldown.address);
+                const twoStepConfigManagerAddr = await sharesCooldown.twoStepConfigManager();
+                const twoStepConfig = await this.get(TwoStepConfigManager);
+                if (
+                    $address.eq(owner.address, this.deployer.address)
+                ) {
+                    const shouldSwitchManager = $address.eq(twoStepConfigManagerAddr, owner.address) === false;
+                    if (shouldSwitchManager) {
+                        await sharesCooldown.$receipt().setTwoStepConfigManager(owner, owner.address);
                     }
-                    let isInternal = /(safe\/eth\/owner)|(deployer)/.test(this.owner.name);
-                    if (isInternal === false) {
-                        l`Settled owner. Can't configure at this stage`;
-                        return;
+                    await sharesCooldown.$receipt().setVaultExitBounds(owner, jrtVault.address, ExitBounds.jrt);
+                    await sharesCooldown.$receipt().setVaultExitBounds(owner, srtVault.address, ExitBounds.srt);
+                    if (shouldSwitchManager) {
+                        l`Return shares cooldown back`;
+                        await sharesCooldown.$receipt().setTwoStepConfigManager(owner, twoStepConfigManagerAddr);
                     }
+                    return;
                 }
-                const prevTwoStepConfigManager = await sharesCooldown.twoStepConfigManager();
-                const shouldSwitchManager = $address.eq(prevTwoStepConfigManager, this.owner.address) === false;
-                if (shouldSwitchManager) {
-                    await sharesCooldown.$receipt().setTwoStepConfigManager(this.owner, this.owner.address);
-                }
-                await sharesCooldown.$receipt().setVaultExitBounds(this.owner, jrtVault.address, ExitBounds.jrt);
-                await sharesCooldown.$receipt().setVaultExitBounds(this.owner, srtVault.address, ExitBounds.srt);
-                if (shouldSwitchManager) {
-                    l`Return shares cooldown back`;
-                    await sharesCooldown.$receipt().setTwoStepConfigManager(this.owner, prevTwoStepConfigManager);
-                }
+                $require.eq(twoStepConfigManagerAddr, twoStepConfig.address, `TwoStepConfigManager is unset in SharesCooldown`);
+                const proposer = await this.getAccountByRole(this.ROLES.PROPOSER_CONFIG_ROLE);
+                await $exitMode.propose(proposer, twoStepConfig, jrtExitBounds, srtExitBounds);
             }
         });
     }
