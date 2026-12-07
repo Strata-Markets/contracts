@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import { IsUSDe } from "./IsUSDe.sol";
 import { IStrategyAprPairProvider } from "../../interfaces/IAprPairFeed.sol";
+import { VestingAprProviderLib } from "../../oracles/providers/VestingAprProviderLib.sol";
 
 interface IsUSDS {
     // Sky Savings Rate
@@ -59,22 +60,11 @@ contract sUSDeAprPairProvider is IStrategyAprPairProvider {
      * @notice Calculates the base APR for sUSDe based on the current vesting amount
      */
     function getAPRbase () public view returns (int64) {
-        uint256 t1 = block.timestamp;
-        uint256 t0 = sUSDe.lastDistributionTimestamp();
-        uint256 deltaT = t1 - t0;
-
-        if (deltaT >= VESTING_PERIOD_sUSDe) {
-            // No distribution yet;
-            return 0;
-        }
-
-        uint256 unvestedAmount = sUSDe.getUnvestedAmount();
-        uint256 totalAssets = sUSDe.totalAssets();
-
-        uint256 apr = unvestedAmount * SECONDS_PER_YEAR * 1e18
-            / (VESTING_PERIOD_sUSDe - deltaT)
-            / totalAssets;
-
-        return int64(int256(apr * 1e12 / 1e18));
+        return VestingAprProviderLib.getApr(
+            sUSDe.lastDistributionTimestamp(),
+            VESTING_PERIOD_sUSDe,
+            sUSDe.getUnvestedAmount(),
+            sUSDe.totalAssets()
+        );
     }
 }

@@ -119,8 +119,7 @@ accounts:
   - name: timelock/eth/config
     address: '0x90de209907c5a4BF527A75fC16aBD639c77aaff4'
     platform: 'eth'
-    operator:
-      - 'safe/eth/admin'
+    operator: 'safe/eth/admin'
 
 
   - name: timelock/plasma/strata
