@@ -23,6 +23,7 @@ import {IUnstakeHandler} from "../../contracts/tranches/interfaces/cooldown/IUns
 import {IAccounting} from "../../contracts/tranches/interfaces/IAccounting.sol";
 import {IStrategy} from "../../contracts/tranches/interfaces/IStrategy.sol";
 import {ITranche} from "../../contracts/tranches/interfaces/ITranche.sol";
+import {ISharesCooldown} from "../../contracts/tranches/interfaces/cooldown/ISharesCooldown.sol";
 import {IStrataCDO} from "../../contracts/tranches/interfaces/IStrataCDO.sol";
 import {IAprPairFeed} from "../../contracts/tranches/interfaces/IAprPairFeed.sol";
 
@@ -124,7 +125,7 @@ contract NaraDeploy is Test {
         vm.label(address(acm), "AccessControlManager");
 
         // 2. Deploy StrataCDO
-        StrataCDO cdoImpl = new StrataCDO(IERC20Metadata(NARA_USD));
+        StrataCDO cdoImpl = new StrataCDO(IERC20Metadata(NARA_USD), ISharesCooldown(address(0)));
         vm.label(address(cdoImpl), "StrataCDO_Impl");
         cdo = StrataCDO(
             address(

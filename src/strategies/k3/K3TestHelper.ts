@@ -204,9 +204,9 @@ export class K3TestHelper implements ITestHelper {
     /** The market must deploy both tranches and DYSAccounting with conservative redemption pricing. */
     private async ensureConservativeRedemption () {
         const { jrtVault, srtVault, accounting } = this.test.tranches;
-        $require.True(await jrtVault.useConservativeRedemptionPrice(), `jrt: useConservativeRedemptionPrice is off`);
-        $require.True(await srtVault.useConservativeRedemptionPrice(), `srt: useConservativeRedemptionPrice is off`);
-        $require.True(await (accounting as any as DYSAccounting).useConservativeRedemptionPrice(), `accounting: useConservativeRedemptionPrice is off`);
+        $require.True(await jrtVault.useConservativePrice(), `jrt: useConservativePrice is off`);
+        $require.True(await srtVault.useConservativePrice(), `srt: useConservativePrice is off`);
+        $require.True(await (accounting as any as DYSAccounting).useConservativePrice(), `accounting: useConservativePrice is off`);
 
         // The deployment grants the keeper role (provider setters + onAprChanged) to the Safe worker.
         const worker = this.test.factory.accounts.safe.worker;

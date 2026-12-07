@@ -49,8 +49,8 @@ export const K3Tranche = <ICDO> {
         accountingOptions: {
             useNavAtReconciliation: true,
             useBenchmark: true,
-            // Deposits price at the projected NAV, redemptions at the unprojected NAV.
-            useConservativeRedemptionPrice: true,
+            // Deposits use max(live NAV, settled NAV); redemptions use min(live NAV, settled NAV).
+            useConservativePrice: true,
         },
     },
     TestHelper: K3TestHelper,

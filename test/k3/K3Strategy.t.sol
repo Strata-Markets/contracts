@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.28;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, stdStorage, StdStorage} from "forge-std/Test.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {BeaconProxy} from "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
@@ -14,6 +14,7 @@ import {StrataCDO} from "../../contracts/tranches/StrataCDO.sol";
 import {Tranche} from "../../contracts/tranches/Tranche.sol";
 import {DYSAccounting} from "../../contracts/tranches/DYSAccounting.sol";
 import {AprPairFeed} from "../../contracts/tranches/oracles/AprPairFeed.sol";
+import {ISharesCooldown} from "../../contracts/tranches/interfaces/cooldown/ISharesCooldown.sol";
 import {IStrataCDO} from "../../contracts/tranches/interfaces/IStrataCDO.sol";
 import {ITranche} from "../../contracts/tranches/interfaces/ITranche.sol";
 import {IAccounting} from "../../contracts/tranches/interfaces/IAccounting.sol";
@@ -33,6 +34,7 @@ import {IAccessControlManager} from "../../contracts/governance/interfaces/IAcce
 import {IsUSDe} from "../../contracts/tranches/strategies/ethena/IsUSDe.sol";
 
 contract K3StrategyTest is Test {
+    using stdStorage for StdStorage;
     MockERC20 asset;
     MockK3Vault vault;
     K3Strategy strategy;
@@ -63,7 +65,7 @@ contract K3StrategyTest is Test {
         acm = new AccessControlManager(address(this));
         cdo = StrataCDO(
             _proxy(
-                address(new StrataCDO(IERC20Metadata(address(asset)))),
+                address(new StrataCDO(IERC20Metadata(address(asset)), ISharesCooldown(address(0)))),
                 abi.encodeCall(StrataCDO.initialize, (address(this), address(acm)))
             )
         );
@@ -621,9 +623,9 @@ contract K3StrategyTest is Test {
     }
 
     function testMarketUsesConservativeRedemptionPrice() public view {
-        assertTrue(accounting.useConservativeRedemptionPrice());
-        assertTrue(junior.useConservativeRedemptionPrice());
-        assertTrue(senior.useConservativeRedemptionPrice());
+        assertTrue(accounting.useConservativePrice());
+        assertTrue(junior.useConservativePrice());
+        assertTrue(senior.useConservativePrice());
     }
 
     /// baseAPR drives the DYS projection: the PPS rises between K3 settlements while the
@@ -664,18 +666,18 @@ contract K3StrategyTest is Test {
         uint256 redeemValue = senior.previewRedeem(half);
         assertGt(projectedValue, redeemValue + 1, "projection excluded from exits");
         assertApproxEqAbs(redeemValue, 50e18, 2, "Senior exits at unprojected NAV");
-        assertApproxEqAbs(cdo.totalAssetsUnprojected(address(junior)), 100e18, 2);
+        assertApproxEqAbs(cdo.totalAssetsSettled(address(junior)), 100e18, 2);
 
         uint256 juniorProjectedBefore = junior.totalAssets();
         senior.redeem(half, alice, address(this));
         (, IUnstakeHandler handler) = unstake.activeRequests(address(vault), alice, 0);
         assertApproxEqAbs(vault.convertToAssets(K3CooldownRequestImpl(address(handler)).pendingShares()), redeemValue, 2);
         // Only the unprojected value leaves: real NAV drops by exactly redeemValue.
-        uint256 realAfter = cdo.totalAssetsUnprojected(address(junior)) + cdo.totalAssetsUnprojected(address(senior));
+        uint256 realAfter = cdo.totalAssetsSettled(address(junior)) + cdo.totalAssetsSettled(address(senior));
         assertApproxEqAbs(realAfter, 200e18 - redeemValue, 2, "real value out = unprojected price");
         assertApproxEqAbs(strategy.totalAssets(), 200e18 - redeemValue, 2);
         // The exit's unpaid projection goes back to Junior real NAV; Juniors do not fund the exit.
-        assertApproxEqAbs(cdo.totalAssetsUnprojected(address(junior)), 100e18, 2);
+        assertApproxEqAbs(cdo.totalAssetsSettled(address(junior)), 100e18, 2);
         assertEq(junior.totalAssets(), juniorProjectedBefore);
     }
 
@@ -753,7 +755,7 @@ contract K3StrategyTest is Test {
     function _assertBenchmarkSettlement(bool checkpointBeforeSettlement) internal {
         _setUp(true, 0.015e12);
         assertTrue(accounting.useBenchmarkProjection());
-        assertTrue(accounting.useConservativeRedemptionPrice());
+        assertTrue(accounting.useConservativePrice());
         (int64 target, int64 base,) = provider.getAprPair();
         assertEq(target, 0.015e12);
         assertEq(base, target, "unset base override uses benchmark");
@@ -821,7 +823,7 @@ contract K3StrategyTest is Test {
     function testBenchmarkConservativeRedemptionBeforeSettlement() public {
         _setUp(true, 0.015e12);
         assertTrue(accounting.useBenchmarkProjection());
-        assertTrue(senior.useConservativeRedemptionPrice());
+        assertTrue(senior.useConservativePrice());
         junior.deposit(100e18, address(this));
         senior.deposit(100e18, address(this));
         _settle(0);
@@ -833,7 +835,7 @@ contract K3StrategyTest is Test {
         uint256 redeemValue = senior.previewRedeem(half);
         assertGt(senior.convertToAssets(half), redeemValue + 1, "exclude benchmark projection from exit");
         assertApproxEqAbs(redeemValue, 50e18, 2);
-        uint256 juniorRealBefore = cdo.totalAssetsUnprojected(address(junior));
+        uint256 juniorRealBefore = cdo.totalAssetsSettled(address(junior));
         senior.redeem(half, alice, address(this));
 
         assertEq(asset.balanceOf(alice), 0, "redemption remains asynchronous");
@@ -843,7 +845,7 @@ contract K3StrategyTest is Test {
         );
         assertApproxEqAbs(strategy.totalAssets(), 200e18 - redeemValue, 2);
         assertApproxEqAbs(
-            cdo.totalAssetsUnprojected(address(junior)), juniorRealBefore, 2, "Junior does not fund exit projection"
+            cdo.totalAssetsSettled(address(junior)), juniorRealBefore, 2, "Junior does not fund exit projection"
         );
         assertEq(accounting.srtPaidProjected(), 0, "no projected yield paid to exiting Senior");
 
@@ -872,7 +874,7 @@ contract K3StrategyTest is Test {
         senior.redeem(shares / 2, alice, address(this));
         uint256 remainingBenchmark = accounting.srtPnLBenchmark();
         assertApproxEqAbs(remainingBenchmark, benchmarkBefore / 2, 1);
-        assertApproxEqAbs(accounting.srtPnLProjected(), remainingBenchmark, 1);
+        assertApproxEqAbs(accounting.srtPnLProjected(), int256(remainingBenchmark), 1);
 
         _settle(200.02e18);
         accounting.onAprChanged();
@@ -916,7 +918,7 @@ contract K3StrategyTest is Test {
         vm.prank(address(cdo));
         accounting.setValuationPrice(0.8e18);
         uint256 benchmarkBefore = accounting.srtPnLBenchmark();
-        uint256 seniorEffective = cdo.totalAssetsUnprojected(address(senior));
+        uint256 seniorEffective = cdo.totalAssetsSettled(address(senior));
         assertApproxEqAbs(seniorEffective, 125e18, 2);
         // Exercise the accounting split directly, bypassing valuation grace-period restrictions.
         vm.prank(address(cdo));
@@ -939,6 +941,10 @@ contract K3StrategyTest is Test {
         vm.warp(block.timestamp + 30 days);
         accounting.onAprChanged();
         assertEq(accounting.srtPnLProjected(), 0);
+        assertEq(accounting.srtPnLBenchmark(), 0, "no new benchmark accrues at the Junior floor");
+        // Model outstanding entitlement inherited from before depletion or an accounting upgrade.
+        // The current policy prevents creating it by waiting at the floor, but exits must still forfeit it.
+        stdstore.target(address(accounting)).sig("srtPnLBenchmark()").checked_write(uint256(1e18));
         uint256 benchmarkBefore = accounting.srtPnLBenchmark();
         assertGt(benchmarkBefore, 0);
         senior.redeem(senior.balanceOf(address(this)) / 2, alice, address(this));
@@ -987,7 +993,7 @@ contract K3StrategyTest is Test {
     function _tranche(string memory name) internal returns (Tranche) {
         return Tranche(
             _proxy(
-                address(new Tranche(accounting.useConservativeRedemptionPrice())),
+                address(new Tranche(accounting.useConservativePrice())),
                 abi.encodeCall(
                     Tranche.initialize, (address(this), address(acm), name, name, asset, cdo)
                 )

@@ -235,7 +235,7 @@ abstract contract ERC4626Strategy is Strategy {
      * @dev Uses the vault's convertToAssets without additional smoothing or fee adjustments.
      * @return baseAssets The base-asset value of the strategy's share balance
      */
-    function totalAssets() public view virtual returns (uint256 baseAssets) {
+    function totalAssets() public view virtual override returns (uint256 baseAssets) {
         uint256 shares = IERC4626(_shareToken).balanceOf(address(this));
         baseAssets = IERC4626(_shareToken).convertToAssets(shares);
         return baseAssets;
@@ -246,7 +246,7 @@ abstract contract ERC4626Strategy is Strategy {
      * @dev Ignores the time parameters and delegates to totalAssets().
      * @return baseAssets The base-asset value of the strategy's share balance
      */
-    function totalAssets(uint256, uint256) public view virtual returns (uint256 baseAssets) {
+    function totalAssets(uint256, uint256) public view virtual override returns (uint256 baseAssets) {
         return totalAssets();
     }
 

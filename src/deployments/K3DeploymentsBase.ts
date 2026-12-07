@@ -36,7 +36,7 @@ export class K3DeploymentsBase extends DeploymentsBase<{
         });
         // Patch the resolved config (Tranches.k3usde + overrides) instead of passing ContractVersions
         // to super: its 1-level merge would replace K3Tranche's accountingOptions, dropping flags
-        // such as useConservativeRedemptionPrice.
+        // such as useConservativePrice.
         const versions = this.cdoInfo.ContractVersions;
         this.cdoInfo.ContractVersions = {
             ...versions,
