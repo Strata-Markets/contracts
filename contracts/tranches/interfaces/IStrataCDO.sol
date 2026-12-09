@@ -60,10 +60,15 @@ interface IStrataCDO {
         bytes memory strategyOptions
     ) external;
 
+    /// @notice Stored tranche NAVs excluding shares held by SharesCooldown.
+    function totalAssetsUnlocked() external view returns (uint256 jrtNav, uint256 srtNav);
+
     function maxWithdraw(address tranche) external view returns (uint256);
     function maxWithdraw(address tranche, address owner) external view returns (uint256);
     /// @notice Withdrawal limit in base assets for the requested token route.
     function maxWithdraw(address tranche, address owner, address token) external view returns (uint256);
+    function maxWithdrawUnlocked(address tranche, address owner) external view returns (uint256);
+    function maxWithdrawUnlocked(address tranche, address owner, address token) external view returns (uint256);
     function maxDeposit(address tranche) external view returns (uint256);
     /// @notice Deposit limit in base assets for the requested token route.
     function maxDeposit(address tranche, address token) external view returns (uint256);

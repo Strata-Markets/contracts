@@ -29,7 +29,7 @@ These figures illustrate the calculation; integer rounding applies in execution.
 
 ### Acceptance rationale
 
-Retain the simpler balance-based quote rather than add another redeemable-NAV lookup and conversion of the protocol cap into shares. Maximum views are also used during execution, so added calculation can increase transaction gas.
+Retain the simpler balance-based fee quote rather than derive an exact fee-adjusted accounting cap. Public Tranche maxima now include the separate Junior share-lock admission limit, while transaction paths retain the original internal balance/accounting checks to avoid duplicating coverage calculations.
 
 A conservative fix was evaluated and reverted: cap gross shares before deducting the exit fee. In the example it reports 54.945, treating the entire fee as consuming headroom even when Junior retains part of it.
 
@@ -217,15 +217,15 @@ A small coverage difference near a boundary can select a different lock period o
 
 ### Behavior and conditions
 
-Withdrawal and redemption execution select the exit band using coverage adjusted for the requested amount. Existing `preview*` and `max*` calculations remain unchanged and use current coverage where they query the exit mode. The two-argument `calculateExitMode(tranche, owner)` also retains its current-coverage behavior.
+Withdrawal and redemption execution select the exit band using coverage adjusted for the requested amount. Existing `preview*` calculations and the fee quotes used by withdrawal maxima retain their current-coverage behavior. The two-argument `calculateExitMode(tranche, owner)` also retains that behavior.
 
 A request that crosses a coverage boundary can therefore select a different lock period or fee during execution, even without an intervening state change. An advertised maximum may fail execution checks. This is separate from the fee-booking limitation in KT-001.
 
-Maximum views also omit the unlocked-coverage admission floor for new Junior locks. A request within the advertised maximum can return `CoverageBlocked` from the amount-aware mode query and revert with `UnlockedCoverageLimitExceeded()` during execution, even when it stays in the same lock band.
+Previously, maximum views also omitted the unlocked-coverage admission floor for new Junior locks. This part is now mitigated: public `maxRedeem` and both `maxWithdraw` overloads use `CDO.maxWithdrawUnlocked`, which calculates ordinary Junior headroom directly from stored unlocked NAV and the Accounting ratio, rounding required backing up. Configured ratios must have at most three decimal places to match the admission guard's ppm precision without an intermediate conversion. This quote applies the unlocked floor independently of the selected exit band and assumes no Senior share locks. Transaction paths and `CDO.maxWithdraw` retain their existing accounting limits; the actual request is checked separately. Regression tests in `test/regression/RedemptionAmountCoverage.t.sol` cover pending locks, executable fee-free maxima, sub-ppm floors, bypasses, and token-route limits. The Junior quote takes the minimum of unlocked headroom and the existing Accounting limit, preserving its prospective-NAV restrictions; accounting updates can still change the executable limit. This does not resolve fee-band mismatches or the other maximum-view limitations.
 
 ### Acceptance rationale
 
-Keep the existing quote calculations and avoid additional computation in maximum views that are also used during execution. Differences caused by band changes and the Junior lock admission floor are accepted.
+Keep the existing fee quote calculations while adding the share-lock admission cap to public maxima. Internal transaction checks avoid repeating the public coverage calculation. Differences caused by fee-band changes remain accepted.
 
 ### Impact and mitigation
 

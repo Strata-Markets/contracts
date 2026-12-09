@@ -252,6 +252,29 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         return Math.min(maxWithdraw(tranche, owner), strategy.maxWithdraw(tranche, token, 0));
     }
 
+    /// @notice Public quote limit excluding pending Junior share locks, in base assets.
+    /// @dev Assumes Senior shares are not locked. Execution retains the accounting limit in maxWithdraw.
+    function maxWithdrawUnlocked(address tranche, address owner) public view returns (uint256) {
+        uint256 max = maxWithdraw(tranche, owner);
+        if (max == 0) {
+            return 0;
+        }
+        if (isJrt(tranche) && owner != address(sharesCooldown)) {
+            (uint256 jrtNav, uint256 srtNav) = totalAssetsUnlocked();
+            // Configured ratios have at most three decimal places; round required backing up.
+            uint256 minimumJunior = Math.mulDiv(srtNav, accounting.minimumJrtSrtRatio(), 1e18, Math.Rounding.Ceil);
+            uint256 maxUnlocked = Math.saturatingSub(jrtNav, minimumJunior);
+            return Math.min(max, maxUnlocked);
+        }
+
+        return max;
+    }
+
+    /// @notice Unlocked quote limit further capped by the selected strategy route.
+    function maxWithdrawUnlocked(address tranche, address owner, address token) external view returns (uint256) {
+        return Math.min(maxWithdrawUnlocked(tranche, owner), strategy.maxWithdraw(tranche, token, 0));
+    }
+
     /// @notice Determines the exit mode and associated parameters for a withdrawal from a specific tranche.
     /// @dev Checks if shares cooldown is configured and calculates exit parameters based on coverage ratio.
     ///      If the owner is the shares cooldown contract, returns ERC4626 mode with no fees.

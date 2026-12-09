@@ -124,6 +124,9 @@ contract RedemptionAmountCoverageTest is UnlockedCoverageBase {
 
         // Total NAV still allows this exit, but only 50 unlocked Junior remains withdrawable.
         assertGt(cdo.maxWithdraw(address(jrt), alice), 51 ether);
+        assertEq(jrt.maxWithdraw(alice), 50 ether);
+        assertEq(jrt.maxWithdraw(address(token), alice), 50 ether);
+        assertEq(jrt.maxRedeem(alice), 50 ether);
         (IStrataCDO.TExitMode mode,,) = cdo.calculateExitMode(address(jrt), alice, 51 ether);
         assertEq(uint256(mode), uint256(IStrataCDO.TExitMode.CoverageBlocked));
 
@@ -137,12 +140,14 @@ contract RedemptionAmountCoverageTest is UnlockedCoverageBase {
 
         // Exactly the remaining headroom is permitted for either entry point.
         uint256 snapshot = vm.snapshotState();
+        uint256 maxAssets = jrt.maxWithdraw(alice);
         vm.prank(alice);
-        jrt.withdraw(50 ether, alice, alice);
+        jrt.withdraw(maxAssets, alice, alice);
         assertEq(cdo.coverage(), 50_000);
         assertTrue(vm.revertToState(snapshot));
+        uint256 maxShares = jrt.maxRedeem(alice);
         vm.prank(alice);
-        jrt.redeem(50 ether, alice, alice);
+        jrt.redeem(maxShares, alice, alice);
         assertEq(cdo.coverage(), 50_000);
     }
 
@@ -156,8 +161,87 @@ contract RedemptionAmountCoverageTest is UnlockedCoverageBase {
         assertEq(uint256(mode), uint256(IStrataCDO.TExitMode.CoverageBlocked));
         // At the next whole ppm, the rounded coverage satisfies the floor.
         _assertMode(address(jrt), alice, 100 ether - 1_000 ether * 40_001 / 1_000_000, 7 days);
+        // Public maxima assume configured ratios have at most three decimal places.
+        accounting.setMinimumJrtSrtRatio(0.041e18);
+        assertEq(jrt.maxWithdraw(alice), 59 ether);
+        assertEq(jrt.maxWithdraw(address(token), alice), 59 ether);
+        assertEq(jrt.maxRedeem(alice), 59 ether);
+        _assertMode(address(jrt), alice, 59 ether, 7 days);
         accounting.setMinimumJrtSrtRatio(0.04e18);
         _assertMode(address(jrt), alice, 60 ether, 7 days);
+    }
+
+    function test_publicMaximaPreserveSeniorAndCooldownBypassBelowFloor() public {
+        vm.prank(alice);
+        jrt.transfer(address(cooldown), 220 ether);
+        assertEq(jrt.maxWithdraw(alice), 0);
+        assertEq(jrt.maxWithdraw(address(token), alice), 0);
+        assertEq(jrt.maxRedeem(alice), 0);
+        assertEq(jrt.maxRedeem(address(cooldown)), 220 ether);
+        assertEq(jrt.maxWithdraw(address(cooldown)), 220 ether);
+        assertEq(srt.maxRedeem(bob), 1_000 ether);
+        assertEq(srt.maxWithdraw(bob), 1_000 ether);
+    }
+
+    function test_publicMaximaConservativelyApplyUnlockedFloorWithoutLockBand() public {
+        vm.prank(alice);
+        jrt.transfer(address(cooldown), 150 ether);
+        cooldown.setVaultExitBounds(address(jrt), ISharesCooldown.TExitUpperBounds({
+            p0: 50_000, p1: 200_000,
+            r0: ISharesCooldown.TExitParams(0, 0),
+            r1: ISharesCooldown.TExitParams(0, 0),
+            r2: ISharesCooldown.TExitParams(0, 0)
+        }));
+        assertEq(jrt.maxRedeem(alice), 50 ether);
+        assertEq(jrt.maxWithdraw(alice), 50 ether);
+        assertEq(jrt.maxWithdraw(address(token), alice), 50 ether);
+    }
+
+    function test_unlockedMaximumPreservesPauseAndAccountingLimit() public {
+        assertEq(cdo.maxWithdrawUnlocked(address(jrt), alice), 200 ether);
+        cdo.setActionStates(address(jrt), true, false);
+        assertEq(cdo.maxWithdrawUnlocked(address(jrt), alice), 0);
+        cdo.setActionStates(address(jrt), true, true);
+        // Accounting owns grace-period and prospective-NAV restrictions; preserve its result.
+        bytes memory query = abi.encodeWithSignature("maxWithdraw(bool,bool)", true, false);
+        vm.mockCall(address(accounting), query, abi.encode(uint256(0)));
+        assertEq(cdo.maxWithdrawUnlocked(address(jrt), alice), 0);
+        vm.mockCall(address(accounting), query, abi.encode(uint256(40 ether)));
+        assertEq(cdo.maxWithdrawUnlocked(address(jrt), alice), 40 ether);
+        vm.clearMockedCalls();
+        assertEq(cdo.maxWithdrawUnlocked(address(jrt), alice), 200 ether);
+    }
+
+    function test_maxRedeemConvertsLockHeadroomAtNonUnitSharePrice() public {
+        vm.prank(alice);
+        jrt.transfer(address(cooldown), 150 ether);
+        vm.warp(block.timestamp + 2 days);
+        // Settle the gain so conservative redemption pricing also uses the new share price.
+        mtmStrategy.updateTotalAssets(1_375 ether);
+        vm.prank(address(jrt));
+        cdo.updateAccounting();
+        assertGt(jrt.quoteRedeem(1 ether, 0), 1 ether);
+        uint256 sharesMax = jrt.maxRedeem(alice);
+        assertLt(sharesMax, jrt.balanceOf(alice));
+        assertLe(jrt.quoteRedeem(sharesMax, 0), jrt.maxWithdraw(alice));
+        vm.prank(alice);
+        jrt.redeem(sharesMax, alice, alice);
+        assertGe(cdo.coverage(), 50_000);
+    }
+
+    function test_tokenMaximumKeepsRouteLimitAndOutputUnits() public {
+        vm.prank(alice);
+        jrt.transfer(address(cooldown), 150 ether);
+        // A route worth two output tokens per base asset must convert the capped amount.
+        vm.mockCall(address(mtmStrategy), abi.encodeWithSignature(
+            "convertToTokens(address,uint256,uint8)", address(token), 50 ether, uint8(0)
+        ), abi.encode(100 ether));
+        assertEq(jrt.maxWithdraw(address(token), alice), 100 ether);
+        vm.mockCall(address(mtmStrategy), abi.encodeWithSignature(
+            "maxWithdraw(address,address,uint256)", address(jrt), address(token), 0
+        ), abi.encode(25 ether));
+        assertEq(jrt.maxWithdraw(address(token), alice), 25 ether);
+        assertEq(jrt.maxWithdraw(alice), 50 ether);
     }
 
     function test_belowFloorStillAllowsZeroAmountQueriesAndSeniorLocks() public {

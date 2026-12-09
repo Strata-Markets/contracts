@@ -113,23 +113,36 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
     /**
      * @dev Extends {IERC4626-maxWithdraw} to handle the paused state and the TVL ratio
      *      For public use (includes actual fee calculation).
+     *      Includes the request-adjusted Junior share-lock admission limit.
      *      Token-independent protocol maximum in base assets; excludes strategy route limits.
      *      Use maxWithdraw(token, owner) for the selected route. Unlike standard ERC-4626 expectations,
      *      this may remain positive while the asset() route is paused; execution enforces route limits.
      */
     function maxWithdraw(address owner) public view override(ERC4626Upgradeable, IERC4626) returns (uint256 assetsNet) {
         uint256 sharesGross = balanceOf(owner);
-        assetsNet = Math.min(previewRedeem(sharesGross), cdo.maxWithdraw(address(this), owner));
+        assetsNet = Math.min(previewRedeem(sharesGross), cdo.maxWithdrawUnlocked(address(this), owner));
     }
 
     /**
      * @dev Extends {IERC4626-maxRedeem} to handle the paused state and the TVL ratio.
+     *      Includes the request-adjusted Junior share-lock admission limit.
      *      Token-independent protocol maximum in shares; excludes strategy route limits.
      *      Use maxWithdraw(token, owner) for the selected route's capacity in token units.
      *      Unlike standard ERC-4626 expectations, this may remain positive while the asset() route
      *      is paused; execution enforces the selected route's limits.
      */
     function maxRedeem(address owner) public view override(ERC4626Upgradeable, IERC4626) returns (uint256 sharesGross) {
+        uint256 assetsProtocolMax = cdo.maxWithdrawUnlocked(address(this), owner);
+        uint256 sharesProtocolMax = _convertToShares(
+            totalAssetsRedeemable(),
+            assetsProtocolMax,
+            Math.Rounding.Floor
+        );
+        sharesGross = Math.min(super.maxRedeem(owner), sharesProtocolMax);
+    }
+
+    /// @dev Existing balance/accounting limit. Execution checks the request's lock coverage separately.
+    function _maxRedeemForExecution(address owner) internal view returns (uint256 sharesGross) {
         uint256 assetsProtocolMax = cdo.maxWithdraw(address(this), owner);
         uint256 sharesProtocolMax = _convertToShares(
             totalAssetsRedeemable(),
@@ -222,7 +235,7 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
     /** @dev Overloads {IERC4626-maxWithdraw} to return the withdrawable amount denominated in the specified Meta Token. */
     function maxWithdraw(address token, address owner) public view returns (uint256) {
         uint256 sharesGross = balanceOf(owner);
-        uint256 assetsNet = Math.min(previewRedeem(sharesGross), cdo.maxWithdraw(address(this), owner, token));
+        uint256 assetsNet = Math.min(previewRedeem(sharesGross), cdo.maxWithdrawUnlocked(address(this), owner, token));
         if (assetsNet == 0) {
             return 0;
         }
@@ -459,7 +472,7 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
     }
     function redeem(address token, uint256 shares, address receiver, address owner, TRedemptionParams memory params) public virtual returns (uint256) {
         cdo.updateAccounting();
-        uint256 maxShares = maxRedeem(owner);
+        uint256 maxShares = _maxRedeemForExecution(owner);
         if (shares > maxShares) {
             revert ERC4626ExceededMaxRedeem(owner, shares, maxShares);
         }
@@ -552,7 +565,7 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
         if (caller != owner) {
             _spendAllowance(owner, caller, shares);
         }
-        uint256 maxShares = maxRedeem(owner);
+        uint256 maxShares = _maxRedeemForExecution(owner);
         if (shares > maxShares) {
             revert ERC4626ExceededMaxRedeem(owner, shares, maxShares);
         }
