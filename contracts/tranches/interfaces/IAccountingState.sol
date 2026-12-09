@@ -7,4 +7,5 @@ interface IAccountingState {
     function nav () external view returns (uint256);
     function valuationPrice () external view returns (uint128);
     function underwriterFeeBps() external view returns (uint256);
+    function minimumJrtSrtRatio() external view returns (uint256);
 }

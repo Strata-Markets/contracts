@@ -404,14 +404,19 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
     }
     function withdraw(address token, uint256 tokenAmount, address receiver, address owner, TRedemptionParams memory params) public virtual returns (uint256) {
         cdo.updateAccounting();
+
+        // {Optimistic path} Reverts if token is not supported
+        uint256 baseAssets = cdo.strategy().convertToAssets(token, tokenAmount, Math.Rounding.Floor);
+
         (
             IStrataCDO.TExitMode exitMode,
             uint256 exitFee,
             uint32 cooldownSec
-        ) = cdo.calculateExitMode(address(this), owner);
+        ) = cdo.calculateExitMode(address(this), owner, baseAssets);
 
-        // {Optimistic path} Reverts if token is not supported
-        uint256 baseAssets = cdo.strategy().convertToAssets(token, tokenAmount, Math.Rounding.Floor);
+        if (exitMode == IStrataCDO.TExitMode.CoverageBlocked) {
+            revert UnlockedCoverageLimitExceeded();
+        }
 
         if (params.strategyOptions.length != 0 && exitMode != IStrataCDO.TExitMode.SharesLock) {
             exitFee += calculateStrategyExitFee(token, baseAssets, params.strategyOptions);
@@ -459,18 +464,22 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
             revert ERC4626ExceededMaxRedeem(owner, shares, maxShares);
         }
 
+        uint256 baseAssetsGross = quoteRedeem(shares, 0);
         (
             IStrataCDO.TExitMode exitMode,
             uint256 exitFee,
             uint32 cooldownSec
-        ) = cdo.calculateExitMode(address(this), owner);
+        ) = cdo.calculateExitMode(address(this), owner, baseAssetsGross);
+        if (exitMode == IStrataCDO.TExitMode.CoverageBlocked) {
+            revert UnlockedCoverageLimitExceeded();
+        }
         if (params.strategyOptions.length != 0 && exitMode != IStrataCDO.TExitMode.SharesLock) {
-            exitFee += calculateStrategyExitFee(token, quoteRedeem(shares, 0), params.strategyOptions);
+            exitFee += calculateStrategyExitFee(token, baseAssetsGross, params.strategyOptions);
         }
 
         validateRedemptionParams(params, exitMode, exitFee, cooldownSec);
 
-        uint256 baseAssets = quoteRedeem(shares, exitFee);
+        uint256 baseAssets = exitFee == 0 ? baseAssetsGross : quoteRedeem(shares, exitFee);
         // {Optimistic path} Reverts if token is not supported
         uint256 tokenAssets = cdo.strategy().convertToTokens(token, baseAssets, Math.Rounding.Ceil);
         _withdraw(token, _msgSender(), receiver, owner, baseAssets, tokenAssets, shares, TRedemptionParams({

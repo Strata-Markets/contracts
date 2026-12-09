@@ -223,7 +223,9 @@ UTest.create({
                 await $tranche.deposit(srtVault, deployer, naraUSD, AMOUNT);
                 let { tx } = await $erc4626.withdrawMeta(srtVault, naraUSD, deployer, AMOUNT);
                 const feeAccrued = accounting.extractLogsFeeAccrued(tx.receipt)[0].params;
-                $require.eq(feeAccrued.amountToReserve, feeAccrued.amountToTranche, `Nara 50% retention`);
+                const totalFee = feeAccrued.amountToReserve + feeAccrued.amountToTranche;
+                $require.eq(feeAccrued.amountToReserve, totalFee / 2n, `Reserve receives the rounded-down half`);
+                $require.eq(feeAccrued.amountToTranche, totalFee - totalFee / 2n, `Holders retain the remainder`);
 
                 const totalFeeFact = $bigint.toEther(feeAccrued.amountToReserve + feeAccrued.amountToTranche);
                 const feeRatio = Tranches.nara.srt.sharesCooldown[2].feeBps / 10000;
@@ -237,11 +239,13 @@ UTest.create({
                 const feeAccrued = accounting.extractLogsFeeAccrued(tx.receipt)[0].params;
 
                 const feeWAD = $bigint.toWei(Tranches.nara.jrt.sharesCooldown[2].feeBps / 10000);
-                const fee = AMOUNT_NET * feeWAD / (BigInt(1e18) - feeWAD);
+                const denominator = 10n ** 18n - feeWAD;
+                // Withdrawal fees round up before the retention split.
+                const fee = (AMOUNT_NET * feeWAD + denominator - 1n) / denominator;
 
                 $require.eq(feeAccrued.amountToReserve + feeAccrued.amountToTranche, fee);
                 $require.eq(feeAccrued.amountToReserve, 1n);
-                $require.eq(feeAccrued.amountToTranche, 1n);
+                $require.eq(feeAccrued.amountToTranche, 2n);
             }
         });
     },
@@ -293,7 +297,7 @@ UTest.create({
 
 
                 const locked = await sharesCooldown.balanceOf(jrtVault.address, deployer.address);
-                $require.eq(locked.pending, $bigint.toWei(AMOUNT));
+                $test.eqDiff(locked.pending, $bigint.toWei(AMOUNT), 1n, `Locked amount may include one wei from share rounding`);
 
                 await client.debug.mine('14days');
                 await sharesCooldown.$receipt().finalize(deployer, jrtVault.address, deployer.address);
@@ -306,7 +310,9 @@ UTest.create({
                 await $tranche.deposit(srtVault, deployer, naraUSD, AMOUNT);
                 let { tx } = await $erc4626.withdrawMeta(srtVault, naraUSD, deployer, AMOUNT);
                 const feeAccrued = accounting.extractLogsFeeAccrued(tx.receipt)[0].params;
-                $require.eq(feeAccrued.amountToReserve, feeAccrued.amountToTranche, `Nara 50% retention`);
+                const totalFee = feeAccrued.amountToReserve + feeAccrued.amountToTranche;
+                $require.eq(feeAccrued.amountToReserve, totalFee / 2n, `Reserve receives the rounded-down half`);
+                $require.eq(feeAccrued.amountToTranche, totalFee - totalFee / 2n, `Holders retain the remainder`);
 
                 const totalFeeFact = $bigint.toEther(feeAccrued.amountToReserve + feeAccrued.amountToTranche);
                 const feeRatio = feeBPS / 10000;

@@ -72,7 +72,7 @@ contract DepositOnlyWithdrawalRouteTest is CDOTest {
         vm.prank(cdo.owner());
         acm.grantRole(workerRole, address(cdo));
         vm.mockCall(address(cdo),
-            abi.encodeWithSelector(IStrataCDO.calculateExitMode.selector, address(jrtVault), address(this)),
+            abi.encodeWithSignature("calculateExitMode(address,address,uint256)", address(jrtVault), address(this)),
             abi.encode(IStrataCDO.TExitMode.SharesLock, uint256(0), uint32(1 days)));
         uint256 sharesBefore = jrtVault.balanceOf(address(this));
         if (redeemShares) {

@@ -50,15 +50,15 @@ This SIP provides a single, coherent process model governing **all exit paths**,
 
 ## 4. Coverage Input
 
-During every `withdraw` or `redeem` call, the Tranche Vault MUST compute the **current coverage ratio** and supply it to the SharesCooldown Contract.
+During each ordinary `withdraw` or `redeem`, the Vault MUST update accounting and pass the request's base-asset amount to `StrataCDO.calculateExitMode(tranche, owner, baseAssetsOut)`. The CDO calculates estimated unlocked coverage after that request and supplies it to `SharesCooldown` for band selection.
 
-Coverage is defined as:
+* `withdraw` supplies the net requested output converted to base assets.
+* `redeem` supplies the gross redeemable value of the shares before fees.
+* A Junior request reduces the numerator; a Senior request reduces the denominator.
+* Existing Silo holdings are excluded before the new request is applied.
+* Finalization with the Silo as shares owner bypasses band selection.
 
-```
-Coverage = JuniorTVL / SeniorTVL
-```
-
-* Coverage is evaluated **at execution time**
+See [SIP-01, Section 6.1.1](SIP-01-share-lockup-redemption.md#611-redemption-amount-used-for-band-selection) for the calculation, zero-denominator handling, and accepted approximation. The selected band can differ from the current-coverage band even within the same transaction.
 
 ---
 
@@ -68,14 +68,15 @@ Coverage = JuniorTVL / SeniorTVL
 
 When **SharesLock** is active:
 
-1. The Vault passes the current coverage to the SharesCooldown Contract
+1. The CDO passes the request-adjusted coverage to the SharesCooldown Contract
 2. The SharesCooldown Contract computes:
 
    * Share lock-up duration
    * Redemption fee (if configured)
 3. If `cooldownSeconds > 0`:
 
-   * Shares MUST NOT be burned
+   * A nonzero Junior request must pass the unlocked-coverage floor check. Otherwise the CDO returns `CoverageBlocked` and the Vault reverts with `UnlockedCoverageLimitExceeded()`; no request is created. See [SIP-01, Section 6.1.4](SIP-01-share-lockup-redemption.md#614-minimum-coverage-for-new-junior-locks).
+   * Shares are locked rather than redeemed; any request-time fee shares are burned
    * Shares are transferred to the SharesCooldown Contract
    * Lock-up metadata is recorded
 4. If `cooldownSeconds == 0`:
@@ -85,13 +86,13 @@ When **SharesLock** is active:
 
 At this stage:
 
-* No assets are transferred
+* When shares are locked, no assets are transferred to the receiver at request time
 
 ---
 
 ### 5.2 Fee Exit Mode
 
-When **SharesLock** is not active for a redemption, the protocol MAY select the **Fee** exit mode (as defined in earlier protocol versions) by checking global fee parameters configured in the CDO contract.
+When the selected band has no share lock, the CDO uses the **Fee** exit mode. A nonzero fee from the selected coverage band takes precedence. If that band has no fee, or no SharesCooldown is configured, the CDO uses the tranche's default exit fee. The resulting fee may be zero.
 
 Under the Fee exit mode:
 
@@ -103,7 +104,7 @@ Under the Fee exit mode:
    * Is transferred to the protocol reserve
 4. Net assets proceed to asset delivery
 
-The fee applied in this mode is **not coverage-dependent**.
+The band fee is coverage-dependent; the default fee is not. A zero-fee band with a nonzero share lock retains its zero request-time band fee rather than falling back to the default fee.
 
 ---
 
@@ -111,7 +112,7 @@ The fee applied in this mode is **not coverage-dependent**.
 
 Fee accrual MAY occur in the following scenarios:
 
-* Immediate redemption under SharesLock when a fee is configured
+* A SharesLock request when its selected band specifies a fee
 * Fee-only exit mode
 
 Fee application rules:
@@ -153,6 +154,7 @@ This process is orthogonal to both SharesLock and AssetsLock and MUST always be 
 
 * Existing Fee and AssetsLock flows remain valid
 * SharesLock is opt-in via protocol configuration
-* No changes are required for ERC-4626 integrators
+* The two-argument exit-mode query remains available for current-coverage queries.
+* Execution uses the amount-aware overload, while previews and maxima retain their existing calculations. Integrators must account for the quoting limitations described in [SIP-01, Section 6.1.3](SIP-01-share-lockup-redemption.md#613-quotes-and-compatibility).
 
 ---

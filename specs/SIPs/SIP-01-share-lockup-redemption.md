@@ -82,7 +82,7 @@ After the lock-up period has elapsed:
 2. The Silo Contract calls `redeem` on the Tranche Vault **on behalf of the user**
 3. The Tranche Vault:
 
-   * Detects that the caller is the Silo Contract
+   * Detects that the shares owner is the Silo Contract
    * Skips any lock-up or cooldown logic
    * Skips fee accrual (if fees are active at the time of finalization)
    * Processes the redemption as a direct ERC4626 redemption request
@@ -116,7 +116,7 @@ All parameters described in this section are **evaluated at redemption request t
 
 The protocol MAY define up to **two coverage thresholds** (`C₀`, `C₁`) that partition the coverage space into **three mutually exclusive ranges**, each associated with a predefined lock-up duration.
 
-Let `Coverage` be the current coverage ratio at redemption request time.
+Let `Coverage` be the estimated unlocked coverage **after including the requested redemption amount**, as defined below. The same calculation applies to `withdraw` and `redeem`, including requests that move the vault from a no-lock band into a locked band.
 
 | Coverage Range       | Applicable Lock-Up Duration |
 | -------------------- | --------------------------- |
@@ -130,6 +130,75 @@ Properties:
 * Each range maps to exactly one lock-up duration
 * A lock-up duration of `0` seconds represents **immediate finalization eligibility**
 * The selected lock-up duration is recorded in the Silo Contract at request time and MUST NOT change afterwards
+
+---
+
+### 6.1.1 Redemption Amount Used for Band Selection
+
+The Vault first updates accounting, then determines the request amount `A` in base-asset units:
+
+| Entry point | Amount `A` |
+| --- | --- |
+| `withdraw(token, tokenAmount, ...)` | The requested net output converted to base assets by the Strategy, rounding down. No exit fee is added to this coverage input. |
+| `redeem(shares, ...)` | The gross redeemable value of the shares before exit fees, using `quoteRedeem(shares, 0)` and the applicable redemption price. |
+
+Let `J` and `S` be the current unlocked Junior and Senior NAVs from Section 8. `StrataCDO` adjusts only the tranche being redeemed:
+
+```text
+Junior request: J_after = max(J - A, 0); S_after = S
+Senior request: J_after = J;            S_after = max(S - A, 0)
+
+CoveragePpm = floor(J_after * 1_000_000 / S_after)
+```
+
+If `S_after` is zero, coverage is `uint32.max`. Otherwise, the result is capped at `uint32.max`. The zero check MUST run after applying the request amount. `SharesCooldown` uses this adjusted coverage to select the band; it does not calculate the NAV adjustment itself.
+
+This is an intentional approximation for selecting a band, not an exact forecast of post-execution NAV. It does not solve for the selected fee, fee retention, or the stored-NAV value of the shares that will be locked. In particular, `withdraw` uses a net amount and `redeem` uses a gross amount, so near a boundary their selections may differ. Small differences from fees and rounding are accepted; the aim is to account for the size of the exit without an iterative fee calculation.
+
+The adjustment selects both the lock duration and the band's fee. It does not reserve assets or fix the eventual payout. Existing balance, accounting, pause, and strategy checks still apply. During Silo finalization, the shares owner is the Silo itself: the CDO bypasses band selection, avoiding a second deduction for shares already excluded from unlocked NAV.
+
+### 6.1.2 Examples
+
+Assume unlocked Junior NAV of 250 and Senior NAV of 1,000, zero fees, and these configured bands:
+
+| Coverage | Lock duration |
+| --- | --- |
+| `Coverage <= 5%` | 7 days |
+| `5% < Coverage <= 20%` | 14 days |
+| `Coverage > 20%` | No share lock |
+
+Each example starts independently at 25% coverage:
+
+| Junior request in base assets | Adjusted coverage | Selected lock |
+| --- | --- | --- |
+| 10 | 24% | None |
+| 50 | 20% | 14 days |
+| 150 | 10% | 14 days |
+| 200 | 5% | 7 days |
+
+The inclusive upper bounds are significant: exactly 20% selects the middle band and exactly 5% selects the lower band. Lock durations need not increase as coverage falls; they follow the owner's configuration.
+
+Senior exits move coverage in the opposite direction. With unlocked Junior NAV of 100 and Senior NAV of 1,000, a Senior request of 100 leaves about 11.11% coverage and selects 14 days. A request of 600 leaves 25% and selects no share lock.
+
+### 6.1.3 Quotes and Compatibility
+
+`coverage()` continues to report current unlocked coverage without a hypothetical request. The two-argument `calculateExitMode(tranche, owner)` also retains that behavior. The new overload `calculateExitMode(tranche, owner, baseAssetsOut)` includes the supplied request amount.
+
+The existing `preview*` and `max*` calculations remain unchanged. Consequently, a preview can use a different fee band from execution when the request crosses a threshold, and an advertised maximum may fail execution checks. For a locked request, no assets are paid immediately and the final payout uses the finalization price. These are explicit quoting limitations, not a guarantee that a preview matches execution.
+
+Integrations estimating an exit should use the amount-aware overload with the input defined in Section 6.1.1 and apply the available exit-mode, fee, and cooldown guards. Simulation can check the complete flow against current state; neither a quote nor a simulation fixes future state.
+
+This amendment covers redemption amounts only. It does not introduce deposit-amount-aware admission or exit-band checks.
+
+### 6.1.4 Minimum Coverage for New Junior Locks
+
+For a nonzero Junior request whose selected band has a share lock, the CDO compares `CoveragePpm * 1e12` with Accounting's current `minimumJrtSrtRatio`. If coverage is below that floor, it returns `CoverageBlocked`. Both `withdraw` and `redeem` then revert with `UnlockedCoverageLimitExceeded()` before creating a request. Pending Silo shares are already excluded from the coverage input, so they cannot provide headroom for another Junior lock.
+
+The check reuses the approximate request-adjusted coverage from Section 6.1.1. Coverage rounds down to whole ppm; a floor with finer precision can therefore reject an otherwise exact-floor request. Equality after scaling is permitted. This is an admission check, not a guarantee of the eventual post-finalization ratio.
+
+Senior requests, zero-amount mode queries, and requests whose selected band has no lock skip this additional check. Silo-owned finalizations retain their bypass; matured requests remain redeemable subject to pauses and other execution checks. Existing maximum views do not include this new admission limit.
+
+Configuration must keep the lowest Junior band locked and its threshold above `minimumJrtSrtRatio`, comparing the values in matching units. These relationships are not enforced on-chain; off-chain configuration validation is deferred. Without them, a no-lock exit can pass the total-NAV accounting floor while falling below the unlocked floor.
 
 ---
 
@@ -183,7 +252,7 @@ Exit bands control the timing and fees of that Junior exit. A nonzero cooldown d
 
 Matured Silo withdrawals bypass the accounting ratio restriction, while pauses and other execution checks still apply. The minimum ratio is therefore not an unconditional floor maintained after every redemption.
 
-Separately, the coverage ratio used to select exit bands excludes shares already locked in the Silo. It uses unlocked NAV:
+Separately, exit-band selection starts from NAV excluding shares already locked in the Silo. Stored accounting NAV and the pro-rata value of Silo shares use the same valuation basis:
 
 $$
 \text{JuniorNAV} = \text{JuniorTVL} - \text{JuniorTVLInSilo}
@@ -192,6 +261,8 @@ $$
 $$
 \text{SeniorNAV} = \text{SeniorTVL} - \text{SeniorTVLInSilo}
 $$
+
+Section 6.1.1 then adjusts these unlocked NAVs for the new redemption request. This exit-band estimate is separate from the accounting limits described above.
 
 ---
 

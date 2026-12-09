@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: BUSL-1.1
+pragma solidity ^0.8.28;
+
+import { UnlockedCoverageBase } from "../PoC/Cyfrin/UnlockedCoverage.t.sol";
+import { IStrataCDO } from "../../contracts/tranches/interfaces/IStrataCDO.sol";
+import { ITranche } from "../../contracts/tranches/interfaces/ITranche.sol";
+import { ISharesCooldown } from "../../contracts/tranches/interfaces/cooldown/ISharesCooldown.sol";
+
+contract RedemptionAmountCoverageTest is UnlockedCoverageBase {
+    function setUp() public {
+        _deployMTMStack(AccFlags({benchmark: false, mtmProjection: true}));
+        acm.grantRole(keccak256("COOLDOWN_WORKER_ROLE"), address(cdo));
+        cooldown.setTwoStepConfigManager(address(this));
+        _deposit(jrt, alice, 250 ether);
+        _deposit(srt, bob, 1_000 ether);
+        _setBounds(address(jrt));
+        _setBounds(address(srt));
+    }
+
+    function _setBounds(address vault) internal {
+        // Match the intended policy, including its non-monotonic lock durations.
+        cooldown.setVaultExitBounds(vault, ISharesCooldown.TExitUpperBounds({
+            p0: 50_000,
+            p1: 200_000,
+            r0: ISharesCooldown.TExitParams(0, 7 days),
+            r1: ISharesCooldown.TExitParams(0, 14 days),
+            r2: ISharesCooldown.TExitParams(0, 0)
+        }));
+    }
+
+    function _assertMode(address vault, address owner, uint256 amount, uint32 lockTime) internal view {
+        (IStrataCDO.TExitMode mode, uint256 fee, uint32 duration) = cdo.calculateExitMode(vault, owner, amount);
+        assertEq(uint256(mode), uint256(lockTime == 0 ? IStrataCDO.TExitMode.Fee : IStrataCDO.TExitMode.SharesLock));
+        assertEq(fee, 0);
+        assertEq(duration, lockTime);
+    }
+
+    function _checkJuniorExit(bool redeemShares, uint256 amount, uint32 lockTime) internal {
+        uint256 snapshot = vm.snapshotState();
+        assertEq(cdo.coverage(), 250_000);
+        _assertMode(address(jrt), alice, amount, lockTime);
+        uint256 balanceBefore = token.balanceOf(alice);
+        vm.prank(alice);
+        if (redeemShares) {
+            jrt.redeem(amount, alice, alice);
+        } else {
+            jrt.withdraw(amount, alice, alice);
+        }
+        assertEq(jrt.balanceOf(alice), 250 ether - amount);
+        if (lockTime == 0) {
+            assertEq(token.balanceOf(alice) - balanceBefore, amount);
+            assertEq(jrt.balanceOf(address(cooldown)), 0);
+        } else {
+            assertEq(token.balanceOf(alice), balanceBefore, "request must not pay assets immediately");
+            assertEq(jrt.balanceOf(address(cooldown)), amount);
+            (uint64 unlockAt, uint192 lockedShares, address outputToken,) = cooldown.activeRequests(address(jrt), alice, 0);
+            assertEq(unlockAt, block.timestamp + lockTime);
+            assertEq(lockedShares, amount);
+            assertEq(outputToken, address(token));
+        }
+        assertEq(cdo.coverage(), (250 ether - amount) * 1_000_000 / 1_000 ether);
+        assertTrue(vm.revertToState(snapshot));
+    }
+
+    function test_redeemAmountSelectsAllThreeBands() public {
+        _checkJuniorExit(true, 10 ether, 0);       // 24%: immediate
+        _checkJuniorExit(true, 150 ether, 14 days); // 10%: middle band
+        _checkJuniorExit(true, 200 ether, 7 days);  // 5%: lower band and accounting withdrawal limit
+    }
+
+    function test_withdrawAmountSelectsAllThreeBands() public {
+        _checkJuniorExit(false, 10 ether, 0);
+        _checkJuniorExit(false, 150 ether, 14 days);
+        _checkJuniorExit(false, 200 ether, 7 days);
+    }
+
+    function test_exactThresholdsUseInclusiveUpperBounds() public {
+        _checkJuniorExit(true, 49 ether, 0);       // 20.1%
+        _checkJuniorExit(true, 50 ether, 14 days); // exactly 20%
+        _checkJuniorExit(true, 199 ether, 14 days); // 5.1%
+        _checkJuniorExit(true, 200 ether, 7 days); // exactly 5%
+    }
+
+    function test_seniorRedemptionCanRemoveLock() public {
+        // Existing locked Junior shares leave 10% unlocked coverage.
+        vm.prank(alice);
+        jrt.transfer(address(cooldown), 150 ether);
+        assertEq(cdo.coverage(), 100_000);
+        uint256 snapshot = vm.snapshotState();
+        _assertMode(address(srt), bob, 100 ether, 14 days);
+        vm.prank(bob);
+        srt.redeem(100 ether, bob, bob);
+        (uint64 unlockAt, uint192 shares,,) = cooldown.activeRequests(address(srt), bob, 0);
+        assertEq(unlockAt, block.timestamp + 14 days);
+        assertEq(shares, 100 ether);
+        assertEq(token.balanceOf(bob), 0);
+
+        assertTrue(vm.revertToState(snapshot));
+        _assertMode(address(srt), bob, 600 ether, 0); // 100 / 400 = 25%
+        vm.prank(bob);
+        srt.redeem(600 ether, bob, bob);
+        assertEq(token.balanceOf(bob), 600 ether);
+        assertEq(srt.balanceOf(address(cooldown)), 0);
+        assertEq(cdo.coverage(), 250_000);
+    }
+
+    function test_seniorAmountAtOrAboveUnlockedNavDoesNotDivideByZero() public view {
+        _assertMode(address(srt), bob, 1_000 ether, 0);
+        _assertMode(address(srt), bob, 1_001 ether, 0);
+    }
+
+    function test_cooldownOwnerBypassesAmountAwareBands() public view {
+        (IStrataCDO.TExitMode mode, uint256 fee, uint32 duration) =
+            cdo.calculateExitMode(address(jrt), address(cooldown), 250 ether);
+        assertEq(uint256(mode), uint256(IStrataCDO.TExitMode.ERC4626));
+        assertEq(fee, 0);
+        assertEq(duration, 0);
+    }
+
+    function test_pendingLocksBlockNewWithdrawAndRedeemBelowFloor() public {
+        vm.prank(alice);
+        jrt.redeem(150 ether, alice, alice);
+        assertEq(cdo.coverage(), 100_000);
+
+        // Total NAV still allows this exit, but only 50 unlocked Junior remains withdrawable.
+        assertGt(cdo.maxWithdraw(address(jrt), alice), 51 ether);
+        (IStrataCDO.TExitMode mode,,) = cdo.calculateExitMode(address(jrt), alice, 51 ether);
+        assertEq(uint256(mode), uint256(IStrataCDO.TExitMode.CoverageBlocked));
+
+        vm.expectRevert(ITranche.UnlockedCoverageLimitExceeded.selector);
+        vm.prank(alice);
+        jrt.withdraw(51 ether, alice, alice);
+        vm.expectRevert(ITranche.UnlockedCoverageLimitExceeded.selector);
+        vm.prank(alice);
+        jrt.redeem(51 ether, alice, alice);
+        assertEq(jrt.balanceOf(address(cooldown)), 150 ether);
+
+        // Exactly the remaining headroom is permitted for either entry point.
+        uint256 snapshot = vm.snapshotState();
+        vm.prank(alice);
+        jrt.withdraw(50 ether, alice, alice);
+        assertEq(cdo.coverage(), 50_000);
+        assertTrue(vm.revertToState(snapshot));
+        vm.prank(alice);
+        jrt.redeem(50 ether, alice, alice);
+        assertEq(cdo.coverage(), 50_000);
+    }
+
+    function test_floorUsesRoundedCoverageAndCurrentSetting() public {
+        vm.prank(alice);
+        jrt.transfer(address(cooldown), 150 ether);
+        accounting.setMinimumJrtSrtRatio(0.0400001e18);
+        uint256 limit = 100 ether - 1_000 ether * 0.0400001e18 / 1e18;
+        // Exact sub-ppm floor rounds down to 40_000 ppm, so the request is conservatively blocked.
+        (IStrataCDO.TExitMode mode,,) = cdo.calculateExitMode(address(jrt), alice, limit);
+        assertEq(uint256(mode), uint256(IStrataCDO.TExitMode.CoverageBlocked));
+        // At the next whole ppm, the rounded coverage satisfies the floor.
+        _assertMode(address(jrt), alice, 100 ether - 1_000 ether * 40_001 / 1_000_000, 7 days);
+        accounting.setMinimumJrtSrtRatio(0.04e18);
+        _assertMode(address(jrt), alice, 60 ether, 7 days);
+    }
+
+    function test_belowFloorStillAllowsZeroAmountQueriesAndSeniorLocks() public {
+        vm.prank(alice);
+        jrt.transfer(address(cooldown), 220 ether);
+        _assertMode(address(jrt), alice, 0, 7 days);
+        _assertMode(address(srt), bob, 10 ether, 7 days);
+        vm.prank(bob);
+        srt.redeem(10 ether, bob, bob);
+        assertEq(srt.balanceOf(address(cooldown)), 10 ether);
+    }
+
+    function test_maturedRequestFinalizesAfterCoverageFallsBelowFloor() public {
+        vm.prank(alice);
+        jrt.redeem(200 ether, alice, alice);
+        (uint64 unlockAt,,,) = cooldown.activeRequests(address(jrt), alice, 0);
+        vm.warp(unlockAt);
+        mtmStrategy.setTotalAssets(1_230 ether);
+        vm.prank(address(jrt));
+        cdo.updateAccounting();
+        assertLt(cdo.coverage(), 50_000);
+        assertGt(jrt.quoteRedeem(200 ether, 0), cdo.maxWithdraw(address(jrt), alice));
+
+        vm.prank(alice);
+        uint256 finalized = cooldown.finalize(ITranche(address(jrt)), address(token), alice);
+        assertEq(finalized, 200 ether);
+        assertEq(jrt.balanceOf(address(cooldown)), 0);
+        assertGt(token.balanceOf(alice), 0);
+    }
+
+    function test_floorGetterOnlyUsedForNonzeroJuniorLockRequests() public {
+        vm.mockCallRevert(address(accounting), abi.encodeWithSignature("minimumJrtSrtRatio()"), bytes("FloorRead"));
+        _assertMode(address(jrt), alice, 10 ether, 0);
+        _assertMode(address(jrt), alice, 0, 0);
+        vm.prank(alice);
+        jrt.transfer(address(cooldown), 150 ether);
+        _assertMode(address(jrt), alice, 0, 14 days);
+        _assertMode(address(srt), bob, 10 ether, 14 days);
+        (IStrataCDO.TExitMode mode,,) = cdo.calculateExitMode(address(jrt), address(cooldown), 150 ether);
+        assertEq(uint256(mode), uint256(IStrataCDO.TExitMode.ERC4626));
+        vm.expectRevert(bytes("FloorRead"));
+        cdo.calculateExitMode(address(jrt), alice, 1 ether);
+    }
+}

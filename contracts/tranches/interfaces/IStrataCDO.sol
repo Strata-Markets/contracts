@@ -14,7 +14,8 @@ interface IStrataCDO {
         Fee,
         AssetsLock,
         SharesLock,
-        ERC4626
+        ERC4626,
+        CoverageBlocked
     }
 
     function baseAssetDecimals() external view returns (uint256);
@@ -77,7 +78,8 @@ interface IStrataCDO {
     function exitFeeJrt () external view returns (uint256);
     function exitFeeSrt () external view returns (uint256);
 
-    function calculateExitMode (address tranche, address owner) external view returns (TExitMode mode, uint256 feeBps, uint32 coverage);
+    function calculateExitMode (address tranche, address owner) external view returns (TExitMode mode, uint256 feeBps, uint32 cooldownSeconds);
+    function calculateExitMode (address tranche, address owner, uint256 assets) external view returns (TExitMode mode, uint256 feeBps, uint32 cooldownSeconds);
 
     function setActionStates (address tranche, bool isDepositEnabled, bool isWithdrawEnabled) external;
     function setValuationPrice (uint128 valuationPrice) external;

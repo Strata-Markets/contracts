@@ -99,6 +99,7 @@ Track cumulative gross projected gain with consistent treatment of flows, fees, 
 ## KT-004: Temporary Junior capital can expand Senior admission capacity
 
 **Status:** Accepted policy
+**Reference:** [SIP-01, redemption amount used for band selection](SIPs/SIP-01-share-lockup-redemption.md#611-redemption-amount-used-for-band-selection)
 
 ### Behavior and conditions
 
@@ -109,6 +110,8 @@ The accounting ratios are checks at the time of each action, not commitments by 
 The buffer limits new Senior admission but does not bind the Junior capital that enabled it. Junior holders retain the right to exit under the configured exit rules. Enforcing a holding period or capital commitments would change that policy and require additional tracking, including treatment of share transfers.
 
 ### Impact and mitigation
+
+Exit-band selection now includes the requested redemption amount. In the example above, a request to withdraw 60 Junior selects its band using approximately 5% coverage, rather than the current 6%. If that band requires a lock, the request enters the cooldown even if the current band allows an immediate exit. This strengthens the cooldown mitigation without committing the deposited capital permanently.
 
 Other Junior holders can lose ordinary withdrawal capacity. Low-coverage cooldowns delay ordinary finalization and keep shares exposed to losses; permitted early exits retain their fee and ratio checks. Without a lock in the applicable band, the immediate round trip is allowed. Operators should configure exit bands according to the intended exposure period; no particular deployed lock duration is assumed here.
 
@@ -176,3 +179,66 @@ Previously, the checkpoint before a deposit changed the stored tranche ratio, so
 
 MTM allocation now calculates the premium from the NAVs reconstructed after unwinding projection. The projection no longer changes its own allocation premium. Regression tests cover deposit quotes, repeated checkpoints, gain/loss recovery, depeg, user flows, and two-pass reconciliation. APR updates continue to use the current tranche ratio.
 
+## KT-008: Exit-band selection uses an approximate reduction in unlocked NAV
+
+**Status:** Accepted approximation
+**Reference:** [SIP-01, redemption amount used for band selection](SIPs/SIP-01-share-lockup-redemption.md#611-redemption-amount-used-for-band-selection)
+
+### Behavior and conditions
+
+Exit-band selection subtracts the requested base-asset amount from the relevant tranche's unlocked NAV before calculating coverage. `withdraw` supplies the net requested amount converted to base assets; `redeem` supplies the gross value of the shares before exit fees.
+
+This amount does not necessarily equal the actual reduction in unlocked NAV. Fees, fee retention, rounding, and differences between redemption pricing and the stored-NAV value of locked shares can affect the result. Near a boundary, equivalent withdrawal and redemption requests may select different bands.
+
+The admission floor for new Junior share locks reuses this estimate. Coverage rounds down to ppm before comparison with Accounting's 18-decimal minimum ratio, so a floor with sub-ppm precision can conservatively reject an exact-floor request. This check is not an exact post-lock NAV guarantee. It runs only for nonzero Junior requests entering a lock; configuration must keep the lowest Junior band locked and its threshold above the minimum ratio. These configuration relationships are not enforced on-chain, and off-chain validation is deferred. See [SIP-01, Section 6.1.4](SIPs/SIP-01-share-lockup-redemption.md#614-minimum-coverage-for-new-junior-locks).
+
+### Acceptance rationale
+
+The estimate captures the effect of a large exit on coverage without solving iteratively for a fee that itself depends on the selected band. Small coverage differences from fees and rounding are accepted.
+
+### Impact and mitigation
+
+A small coverage difference near a boundary can select a different lock period or fee; the difference in exit terms need not be small. The selected band does not replace the existing balance, pause, or accounting-limit checks. Operators should consider this approximation when configuring adjacent bands.
+
+### Reconsider when
+
+- Boundary differences materially affect users or integrations.
+- Fee or pricing changes make the requested amount a poor estimate of the reduction in unlocked NAV.
+- A consistent calculation becomes practical without iterative band and fee selection.
+
+### Validation
+
+[RedemptionAmountCoverage.t.sol](../test/regression/RedemptionAmountCoverage.t.sol) and [Exit.spec.ts](../test/tranches/cooldowns/Exit.spec.ts) cover amount-dependent band selection for withdrawals and redemptions, including boundary cases. These tests do not establish an error bound between estimated and actual post-execution coverage.
+
+## KT-009: Exit previews and maxima can use a different band from execution
+
+**Status:** Accepted quoting limitation
+**Reference:** [SIP-01, quotes and compatibility](SIPs/SIP-01-share-lockup-redemption.md#613-quotes-and-compatibility)
+
+### Behavior and conditions
+
+Withdrawal and redemption execution select the exit band using coverage adjusted for the requested amount. Existing `preview*` and `max*` calculations remain unchanged and use current coverage where they query the exit mode. The two-argument `calculateExitMode(tranche, owner)` also retains its current-coverage behavior.
+
+A request that crosses a coverage boundary can therefore select a different lock period or fee during execution, even without an intervening state change. An advertised maximum may fail execution checks. This is separate from the fee-booking limitation in KT-001.
+
+Maximum views also omit the unlocked-coverage admission floor for new Junior locks. A request within the advertised maximum can return `CoverageBlocked` from the amount-aware mode query and revert with `UnlockedCoverageLimitExceeded()` during execution, even when it stays in the same lock band.
+
+### Acceptance rationale
+
+Keep the existing quote calculations and avoid additional computation in maximum views that are also used during execution. Differences caused by band changes and the Junior lock admission floor are accepted.
+
+### Impact and mitigation
+
+Integrations must not treat a preview or maximum as a guarantee of the executed fee, immediate payout, or successful withdrawal. A locked request pays no assets immediately; its eventual payout depends on the share price at finalization. Direct exits can also differ from their previews when the selected fee changes.
+
+Use the amount-aware `calculateExitMode(tranche, owner, baseAssetsOut)` to inspect the expected band, with the amount convention described in SIP-01. Simulate the exact transaction and use available fee and lock-period guards. The mode query alone does not reproduce every execution check, and state can change after a query or simulation.
+
+### Reconsider when
+
+- Integrations require previews and maxima to match amount-aware execution.
+- Boundary-related quote differences or failed withdrawals become frequent.
+- Shared quote and execution logic can provide consistent results at acceptable cost.
+
+### Possible fix and validation
+
+Make exit previews amount-aware and derive maxima under the same band and fee rules as execution. Validate direct-exit quotes, lock transitions, fee changes, and executable maxima at each boundary. The amount-aware execution tests referenced in KT-008 do not establish preview or maximum consistency.
