@@ -346,11 +346,15 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
     }
 
     function _lockedSharesValue(ITranche vault, uint256 trancheNav) internal view returns (uint256) {
+        uint256 lockedShares = vault.balanceOf(address(sharesCooldown));
+        if (lockedShares == 0) {
+            return 0;
+        }
         uint256 supply = vault.totalSupply();
         if (supply == 0) {
             return 0;
         }
-        return Math.mulDiv(trancheNav, vault.balanceOf(address(sharesCooldown)), supply);
+        return Math.mulDiv(trancheNav, lockedShares, supply);
     }
 
     /// @notice Returns the coverage ratio using available TVLs (assets not locked in the silo).
