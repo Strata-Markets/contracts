@@ -196,6 +196,8 @@ The admission floor for new Junior share locks reuses this estimate. Coverage ro
 
 The estimate captures the effect of a large exit on coverage without solving iteratively for a fee that itself depends on the selected band. Small coverage differences from fees and rounding are accepted.
 
+This acceptance also applies to the unlocked-coverage admission floor: it is a soft boundary, and fees or share-conversion rounding may leave coverage slightly below the minimum after a request. No additional gross-amount coverage check is performed for `withdraw`, and no fixed error bound is enforced. Further nonzero Junior requests entering a lock are blocked while measured coverage remains below the minimum; existing requests retain their finalization bypass. This does not relax Accounting's separate total-NAV checks. See the [15 bps fee example in SIP-01](SIPs/SIP-01-share-lockup-redemption.md#614-minimum-coverage-for-new-junior-locks).
+
 ### Impact and mitigation
 
 A small coverage difference near a boundary can select a different lock period or fee; the difference in exit terms need not be small. The selected band does not replace the existing balance, pause, or accounting-limit checks. Operators should consider this approximation when configuring adjacent bands.
