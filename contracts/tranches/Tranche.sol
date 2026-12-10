@@ -175,16 +175,13 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
     ///      The tranche itself charges no additional deposit fees.
     ///      Returns the gross assets required to mint the specified shares after the strategy fees are applied.
     function previewMint(uint256 sharesNet) public view override(ERC4626Upgradeable, IERC4626) returns (uint256 assetsGross) {
+        uint256 assetsNet = quoteMint(sharesNet, 0);
         uint256 feeBps = cdo.strategy().depositFeeBps(
             address(this),
             asset(),
-            _convertToAssets(
-                totalAssetsDepositable(),
-                sharesNet,
-                Math.Rounding.Ceil
-            )
+            assetsNet
         );
-        assetsGross = quoteMint(sharesNet, feeBps);
+        assetsGross = calculateGrossFromNet(assetsNet, feeBps);
     }
     function quoteMint(uint256 sharesNet, uint256 feeBps) public view returns (uint256 assetsGross) {
         uint256 assetsNet = _convertToAssets(
@@ -192,7 +189,7 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
             sharesNet,
             Math.Rounding.Ceil
         );
-        assetsGross = Math.mulDiv(assetsNet, BPS_DENOMINATOR, BPS_DENOMINATOR - feeBps, Math.Rounding.Ceil);
+        assetsGross = calculateGrossFromNet(assetsNet, feeBps);
     }
 
     /** @dev Extends {IERC4626-previewRedeem} to handle fee calculation. Public and owner-unaware;
@@ -272,13 +269,14 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
     /** @dev Overloads {IERC4626-previewMint} to return the required Meta Token amount for minting the given number of shares. */
     function previewMint(address token, uint256 shares) public view returns (uint256) {
         IStrategy strategy = cdo.strategy();
+        uint256 assetsNet = quoteMint(shares, 0);
         uint256 feeBps = strategy.depositFeeBps(
             address(this),
             token,
             // pre-fee net amount for mint quotes
-            strategy.convertToTokens(token, quoteMint(shares, 0), Math.Rounding.Ceil)
+            strategy.convertToTokens(token, assetsNet, Math.Rounding.Ceil)
         );
-        uint256 baseAssets = quoteMint(shares, feeBps);
+        uint256 baseAssets = calculateGrossFromNet(assetsNet, feeBps);
         uint256 tokenAssets = strategy.convertToTokens(token, baseAssets, Math.Rounding.Ceil);
         return tokenAssets;
     }
@@ -360,13 +358,14 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
         cdo.updateAccounting();
 
         IStrategy strategy = cdo.strategy();
+        uint256 assetsNet = quoteMint(shares, 0);
         uint256 feeBps = strategy.depositFeeBps(
             address(this),
             token,
             // pre-fee net amount for mint quotes
-            strategy.convertToTokens(token, quoteMint(shares, 0), Math.Rounding.Ceil)
+            strategy.convertToTokens(token, assetsNet, Math.Rounding.Ceil)
         );
-        uint256 baseAssets = quoteMint(shares, feeBps);
+        uint256 baseAssets = calculateGrossFromNet(assetsNet, feeBps);
         // {Optimistic path} Reverts if token is not supported
         uint256 tokenAssets = strategy.convertToTokens(token, baseAssets, Math.Rounding.Ceil);
         _deposit(token, _msgSender(), receiver, baseAssets, tokenAssets, shares, params.strategyOptions);
@@ -647,6 +646,10 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
         return feeBps * (1e18 / BPS_DENOMINATOR);
     }
 
+    /// @dev Returns the gross assets needed to cover the net amount and a fee in basis points, rounded up.
+    function calculateGrossFromNet(uint256 assetsNet, uint256 feeBps) internal pure returns (uint256) {
+        return Math.mulDiv(assetsNet, BPS_DENOMINATOR, BPS_DENOMINATOR - feeBps, Math.Rounding.Ceil);
+    }
 
     function validateRedemptionParams(TRedemptionParams memory params, IStrataCDO.TExitMode exitMode, uint256 exitFee, uint32 cooldownSec) internal pure {
         if (params.exitMode == IStrataCDO.TExitMode.Dynamic) {
