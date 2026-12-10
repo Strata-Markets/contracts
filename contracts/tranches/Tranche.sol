@@ -142,10 +142,11 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
     }
 
     /// @dev Existing balance/accounting limit. Execution checks the request's lock coverage separately.
-    function _maxRedeemForExecution(address owner) internal view returns (uint256 sharesGross) {
+    function _maxRedeemForExecution(address owner) internal view returns (uint256 sharesGross, uint256 totalAssets_) {
+        totalAssets_ = totalAssetsRedeemable();
         uint256 assetsProtocolMax = cdo.maxWithdraw(address(this), owner);
         uint256 sharesProtocolMax = _convertToShares(
-            totalAssetsRedeemable(),
+            totalAssets_,
             assetsProtocolMax,
             Math.Rounding.Floor
         );
@@ -202,9 +203,12 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
         assetsNet = quoteRedeem(sharesGross, fee);
     }
     function quoteRedeem(uint256 sharesGross, uint256 fee) public view returns (uint256 assetsNet) {
+        assetsNet = quoteRedeem(sharesGross, fee, totalAssetsRedeemable());
+    }
+    function quoteRedeem(uint256 sharesGross, uint256 fee, uint256 totalAssets_) internal view returns (uint256 assetsNet) {
         uint256 sharesFee = fee > 0 ? calculateExitFee(sharesGross, fee, /*isGross*/true) : 0;
         assetsNet = _convertToAssets(
-            totalAssetsRedeemable(),
+            totalAssets_,
             sharesGross - sharesFee,
             Math.Rounding.Floor
         );
@@ -472,12 +476,12 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
     }
     function redeem(address token, uint256 shares, address receiver, address owner, TRedemptionParams memory params) public virtual returns (uint256) {
         cdo.updateAccounting();
-        uint256 maxShares = _maxRedeemForExecution(owner);
+        (uint256 maxShares, uint256 totalAssets_) = _maxRedeemForExecution(owner);
         if (shares > maxShares) {
             revert ERC4626ExceededMaxRedeem(owner, shares, maxShares);
         }
 
-        uint256 baseAssetsGross = quoteRedeem(shares, 0);
+        uint256 baseAssetsGross = quoteRedeem(shares, 0, totalAssets_);
         (
             IStrataCDO.TExitMode exitMode,
             uint256 exitFee,
@@ -492,7 +496,7 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
 
         validateRedemptionParams(params, exitMode, exitFee, cooldownSec);
 
-        uint256 baseAssets = exitFee == 0 ? baseAssetsGross : quoteRedeem(shares, exitFee);
+        uint256 baseAssets = exitFee == 0 ? baseAssetsGross : quoteRedeem(shares, exitFee, totalAssets_);
         // {Optimistic path} Reverts if token is not supported
         uint256 tokenAssets = cdo.strategy().convertToTokens(token, baseAssets, Math.Rounding.Ceil);
         _withdraw(token, _msgSender(), receiver, owner, baseAssets, tokenAssets, shares, TRedemptionParams({
@@ -565,13 +569,13 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
         if (caller != owner) {
             _spendAllowance(owner, caller, shares);
         }
-        uint256 maxShares = _maxRedeemForExecution(owner);
+        (uint256 maxShares, uint256 totalAssets_) = _maxRedeemForExecution(owner);
         if (shares > maxShares) {
             revert ERC4626ExceededMaxRedeem(owner, shares, maxShares);
         }
 
         assets = _convertToAssets(
-            totalAssetsRedeemable(),
+            totalAssets_,
             shares,
             Math.Rounding.Floor
         );
