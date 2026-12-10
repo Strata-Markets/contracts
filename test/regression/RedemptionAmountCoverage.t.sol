@@ -272,6 +272,142 @@ contract RedemptionAmountCoverageTest is UnlockedCoverageBase {
         assertGt(token.balanceOf(alice), 0);
     }
 
+    function _prepareProjectedLossWithPendingLock() internal {
+        vm.prank(alice);
+        jrt.redeem(120 ether, alice, alice);
+        vm.warp(block.timestamp + 1);
+        mtmStrategy.setTotalAssets(1_150 ether);
+        vm.prank(address(jrt));
+        cdo.updateAccounting();
+
+        assertEq(accounting.jrtBaseNav(), 250 ether);
+        assertEq(accounting.jrtNavProjected(), 150 ether);
+        (uint256 junior, uint256 senior,) = accounting.totalAssetsCoverageT0();
+        assertEq(junior, 150 ether);
+        assertEq(senior, 1_000 ether);
+        assertEq(jrt.totalAssetsRedeemable(), junior);
+        (junior, senior) = cdo.totalAssetsUnlocked();
+        assertEq(junior, 78 ether);
+        assertEq(senior, 1_000 ether);
+        assertEq(cdo.coverage(), 78_000);
+        assertEq(jrt.quoteRedeem(130 ether, 0), 78 ether);
+        assertEq(jrt.maxWithdraw(alice), 28 ether);
+        assertEq(jrt.maxRedeem(alice), uint256(28 ether) * 250 ether / 150 ether);
+    }
+
+    function test_projectedLossBlocksRedeemingAllRemainingShares() public {
+        _prepareProjectedLossWithPendingLock();
+        (IStrataCDO.TExitMode mode,,) = cdo.calculateExitMode(address(jrt), alice, 78 ether);
+        assertEq(uint256(mode), uint256(IStrataCDO.TExitMode.CoverageBlocked));
+        vm.expectRevert(ITranche.UnlockedCoverageLimitExceeded.selector);
+        vm.prank(alice);
+        jrt.redeem(130 ether, alice, alice);
+        assertEq(jrt.balanceOf(address(cooldown)), 120 ether);
+    }
+
+    function test_projectedLossBlocksWithdrawingAllRemainingAssets() public {
+        _prepareProjectedLossWithPendingLock();
+        vm.expectRevert(ITranche.UnlockedCoverageLimitExceeded.selector);
+        vm.prank(alice);
+        jrt.withdraw(78 ether, alice, alice);
+        assertEq(jrt.balanceOf(address(cooldown)), 120 ether);
+    }
+
+    function test_projectedLossAllowsMaxWithdrawAndRedeemAtFloor() public {
+        _prepareProjectedLossWithPendingLock();
+        uint256 snapshot = vm.snapshotState();
+        uint256 maxAssets = jrt.maxWithdraw(alice);
+        vm.prank(alice);
+        jrt.withdraw(maxAssets, alice, alice);
+        assertEq(cdo.coverage(), 50_000);
+        assertTrue(vm.revertToState(snapshot));
+        uint256 maxShares = jrt.maxRedeem(alice);
+        vm.prank(alice);
+        jrt.redeem(maxShares, alice, alice);
+        assertEq(cdo.coverage(), 50_000);
+    }
+
+    function _prepareValuationLossWithPendingLock() internal {
+        vm.prank(alice);
+        jrt.redeem(120 ether, alice, alice);
+        // Isolate valuation loss: no time elapses and strategy assets remain unchanged.
+        accounting.setValuationGracePeriod(0);
+        cdo.setValuationKeeper(address(this));
+        cdo.setValuationPrice(0.9e18);
+        cdo.setActionStates(address(jrt), true, true);
+        vm.prank(address(jrt));
+        cdo.updateAccounting();
+
+        assertEq(accounting.nav(), 1_250 ether);
+        assertEq(accounting.jrtBaseNav(), 250 ether);
+        assertEq(accounting.jrtNavProjected(), 250 ether);
+        assertEq(accounting.srtBaseNav(), 1_000 ether);
+        uint256 expectedSenior = uint256(1_000 ether) * 1e18 / 0.9e18;
+        uint256 expectedJunior = 1_250 ether - expectedSenior;
+        (uint256 junior, uint256 senior,) = accounting.totalAssetsCoverageT0();
+        assertEq(junior, expectedJunior);
+        assertEq(senior, expectedSenior);
+        assertEq(jrt.totalAssetsRedeemable(), junior);
+        // Valuation-only adjustments were already included in the old coverage basis.
+        (uint256 oldJunior, uint256 oldSenior,) = accounting.totalAssetsT0();
+        assertEq(junior, oldJunior);
+        assertEq(senior, oldSenior);
+        (uint256 unlockedJunior, uint256 unlockedSenior) = cdo.totalAssetsUnlocked();
+        assertEq(unlockedJunior, junior - junior * 120 ether / 250 ether);
+        assertEq(unlockedSenior, senior);
+        assertApproxEqAbs(jrt.quoteRedeem(130 ether, 0), unlockedJunior, 1);
+        assertGt(jrt.maxWithdraw(alice), 0);
+        assertLt(jrt.maxRedeem(alice), 130 ether);
+    }
+
+    function test_valuationLossBlocksRedeemingAllRemainingShares() public {
+        _prepareValuationLossWithPendingLock();
+        uint256 assets = jrt.quoteRedeem(130 ether, 0);
+        (IStrataCDO.TExitMode mode,,) = cdo.calculateExitMode(address(jrt), alice, assets);
+        assertEq(uint256(mode), uint256(IStrataCDO.TExitMode.CoverageBlocked));
+        vm.expectRevert(ITranche.UnlockedCoverageLimitExceeded.selector);
+        vm.prank(alice);
+        jrt.redeem(130 ether, alice, alice);
+        assertEq(jrt.balanceOf(address(cooldown)), 120 ether);
+    }
+
+    function test_valuationLossBlocksWithdrawingAllRemainingAssets() public {
+        _prepareValuationLossWithPendingLock();
+        uint256 assets = jrt.quoteRedeem(130 ether, 0);
+        vm.expectRevert(ITranche.UnlockedCoverageLimitExceeded.selector);
+        vm.prank(alice);
+        jrt.withdraw(assets, alice, alice);
+        assertEq(jrt.balanceOf(address(cooldown)), 120 ether);
+    }
+
+    function test_valuationLossAllowsMaxWithdrawAndRedeemAtFloor() public {
+        _prepareValuationLossWithPendingLock();
+        uint256 snapshot = vm.snapshotState();
+        uint256 maxAssets = jrt.maxWithdraw(alice);
+        vm.prank(alice);
+        jrt.withdraw(maxAssets, alice, alice);
+        assertEq(cdo.coverage(), 50_000);
+        assertTrue(vm.revertToState(snapshot));
+        uint256 maxShares = jrt.maxRedeem(alice);
+        vm.prank(alice);
+        jrt.redeem(maxShares, alice, alice);
+        assertEq(cdo.coverage(), 50_000);
+    }
+
+    function test_storedCoverageNavExcludesProjectedGains() public {
+        vm.warp(block.timestamp + 1);
+        mtmStrategy.setTotalAssets(1_350 ether);
+        vm.prank(address(jrt));
+        cdo.updateAccounting();
+        // The gain also allocates yield to Senior; compare against the updated base NAV.
+        assertGt(accounting.jrtNavProjected(), accounting.jrtBaseNav());
+        (uint256 juniorBase, uint256 seniorBase,) = accounting.totalAssetsT0();
+        (uint256 junior, uint256 senior,) = accounting.totalAssetsCoverageT0();
+        assertEq(junior, juniorBase);
+        assertEq(senior, seniorBase);
+        assertEq(cdo.coverage(), juniorBase * 1_000_000 / seniorBase);
+    }
+
     function test_floorGetterOnlyUsedForNonzeroJuniorLockRequests() public {
         vm.mockCallRevert(address(accounting), abi.encodeWithSignature("minimumJrtSrtRatio()"), bytes("FloorRead"));
         _assertMode(address(jrt), alice, 10 ether, 0);

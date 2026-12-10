@@ -272,6 +272,11 @@ contract Accounting is IAccounting, CDOComponent {
         reserveNavT0 = reserveNav;
     }
 
+    /// @notice Continuous accounting has no projection; stored coverage NAVs equal stored NAVs.
+    function totalAssetsCoverageT0() public view returns (uint256 jrtNavT0, uint256 srtNavT0, uint256 reserveNavT0) {
+        return totalAssetsT0();
+    }
+
     /// @notice Returns current reserve value
     /// @dev This method returns the maximum amount that `reduceReserve` can handle
     /// @return The current reserve Net Asset Value (NAV)

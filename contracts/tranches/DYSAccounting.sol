@@ -483,6 +483,14 @@ contract DYSAccounting is AccountingStorage, AccountingOperations, IAccounting {
         reserveNavT0 = reserveNav;
     }
 
+    /// @notice Returns stored effective NAVs used for coverage calculations.
+    /// @dev Caps Junior NAV at min(base, projected), then applies valuation adjustments.
+    ///      Does not refresh strategy assets or unwind projections for conservative pricing.
+    function totalAssetsCoverageT0() public view returns (uint256 jrtNavT0, uint256 srtNavT0, uint256 reserveNavT0) {
+        (jrtNavT0, srtNavT0) = calcEffectiveNav(Math.min(jrtBaseNav, jrtNavProjected), srtBaseNav);
+        reserveNavT0 = reserveNav;
+    }
+
     function srtNav () external view returns (uint256 srtNavEffective) {
         (, srtNavEffective) = calcEffectiveNav(jrtBaseNav, srtBaseNav);
     }

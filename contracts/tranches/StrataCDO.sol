@@ -333,8 +333,8 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
     /// @notice Returns tranche NAVs excluding assets locked in the shares cooldown (silo).
     /// @dev Reads accounting totals and subtracts locked assets to compute available TVLs and coverage.
     function totalAssetsUnlocked() public view returns (uint256 jrtNav, uint256 srtNav) {
-        // Use the same stored effective NAV for totals and locked shares.
-        (jrtNav, srtNav, ) = accounting.totalAssetsT0();
+        // Include stored Junior losses and use the same effective NAV for totals and locked shares.
+        (jrtNav, srtNav, ) = accounting.totalAssetsCoverageT0();
 
         // Value silo shares pro rata without fetching a different live NAV.
         uint256 jrtNavLocked = _lockedSharesValue(jrtVault, jrtNav);
