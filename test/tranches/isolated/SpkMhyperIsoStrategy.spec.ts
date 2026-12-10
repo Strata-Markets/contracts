@@ -187,7 +187,7 @@ UTest.create({
         l`Async rebalance complete: debt cyan<${$bigint.toEther(debtBefore, 6)}> → 0`;
     },
     async 'Liquid allocation floor rebalancing' () {
-        strategy.$receipt().setLiquidAllocationFloor(deployer, BigInt(0.3e18));
+        await strategy.$receipt().setLiquidAllocationFloor(deployer, BigInt(0.3e18));
 
         await test.snapshot('imbalances');
         return UTest.create({
@@ -209,14 +209,19 @@ UTest.create({
             async 'Junior deficit uses the floor target when entitlement is below the floor' () {
                 await $erc4626.deposit(jrtVault, deployer, 100);
                 await $erc4626.deposit(srtVault, deployer, 1000);
+                const reserveBefore = await accounting.reserveNav();
                 await $erc4626.withdraw(srtVault, deployer, 50);
 
                 const jrtStratAssets = await juniorStrat.totalAssets();
                 $test.compare(jrtStratAssets, 50, 6);
-                const target = (1000 + 50) * .3;
+                // Post-withdrawal coverage exceeds 10%, selecting the Senior fee band.
+                // Reserve-bound fees leave tranche NAV and therefore reduce the floor target.
+                const reserveFee = await accounting.reserveNav() - reserveBefore;
+                $require.gt(reserveFee, 0n, 'The amount-aware exit should accrue a reserve fee');
+                const target = (1_050_000_000n - reserveFee) * 3n / 10n;
                 const imbalances = await strategy.imbalances();
                 $require.eq(imbalances.deficitStratIdx, 0n);
-                $test.compare(imbalances.deficitAmount, target - 50, 6);
+                $require.eq(imbalances.deficitAmount, target - jrtStratAssets);
             },
         })
     }

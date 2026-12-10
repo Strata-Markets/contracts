@@ -17,6 +17,8 @@ import {LensPriceFeed} from "../contracts/lens/LensPriceFeed.sol";
  */
 contract CDOLensGetPriceTest is Test {
     CDOLens public lens;
+    // Same historical block as AccountingToMTMForkTest, which includes Saturn.
+    uint256 constant FORK_BLOCK = 26_044_232;
 
     address constant USDe = 0x4c9EDD5852cd905f086C759E8383e09bff1E68B3;
     address constant USDat = 0x23238f20b894f29041f48D88eE91131C395Aaa71;
@@ -38,7 +40,7 @@ contract CDOLensGetPriceTest is Test {
     LensPriceFeed nusdFeed;
 
     function setUp() public {
-        vm.createSelectFork(vm.envString("MAINNET_RPC_URL"));
+        vm.createSelectFork(vm.envString("MAINNET_RPC_URL"), FORK_BLOCK);
         lens = _deployLens();
 
         // Configure the direct Chainlink feeds for USDe, USDC and NUSD

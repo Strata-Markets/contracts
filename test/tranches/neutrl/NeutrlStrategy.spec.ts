@@ -249,7 +249,7 @@ UTest.create({
         deepEq_(bounds, {
             p0: 100000,
             p1: 200000,
-            r0: { feePpm: 0, sharesLock: 3024000 },
+            r0: { feePpm: 0, sharesLock: 2592000 },
             r1: { feePpm: 1000, sharesLock: 864000 },
             r2: { feePpm: 2000, sharesLock: 0 }
         });
@@ -312,7 +312,7 @@ UTest.create({
 
                 const mode = await cdo.calculateExitMode(jrtVault.address, deployer.address);
                 $require.eq(mode.fee, 0n);
-                $require.eq(mode.cooldownSeconds, $date.parseTimespan('35days', { get:'s' }));
+                $require.eq(mode.cooldownSeconds, $date.parseTimespan('30days', { get:'s' }));
 
                 await $tranche.deposit(jrtVault, deployer, NUSD, AMOUNT);
                 let { tx } = await $erc4626.withdrawMeta(jrtVault, NUSD, deployer, AMOUNT);

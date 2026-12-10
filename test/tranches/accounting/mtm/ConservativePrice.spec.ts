@@ -103,7 +103,7 @@ UTest.create({
 
         await client.debug.mine('.6year');
 
-        // After reconciliation
+        // Views preview reconciliation, but do not update stored accounting NAV.
         $test.compare(
             await cdo.pricePerShare(srtVault.address),
             1.50,
@@ -127,6 +127,15 @@ UTest.create({
             6,
             'SRT redemptions at reconciled NAV'
         );
+        $test.compare(
+            await jrtVault.maxWithdraw(deployer.address),
+            1000,
+            6,
+            'JRT unlocked limit uses stored NAV until accounting is updated'
+        );
+
+        // Redemption execution performs this checkpoint before checking its limits.
+        await mockAccounting.$receipt().updateAccounting({ address: cdo.address, type: 'impersonated' });
         $test.compare(
             await jrtVault.maxWithdraw(deployer.address),
             2500,
