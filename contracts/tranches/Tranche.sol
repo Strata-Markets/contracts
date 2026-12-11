@@ -25,6 +25,9 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
     /// @notice When true, deposits use depositable NAV and redemptions use redeemable NAV.
     bool public immutable useConservativePrice;
 
+    /// @dev Reserve storage for future Tranche fields without shifting storage in derived contracts.
+    uint256[50] private __gap;
+
     event OnMetaDeposit(address indexed owner, address indexed token, uint256 tokenAssets, uint256 shares);
     event OnMetaWithdraw(address indexed receiver, address indexed token, uint256 tokenAssets, uint256 shares);
     event OnExit(
