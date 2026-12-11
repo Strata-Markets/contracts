@@ -200,8 +200,10 @@ UTest.create({
                 $require.eq(request.shares, baseAssets);
                 $require.eq(await vault.balanceOf(sharesCooldown.address), baseAssets);
             }
+            // Locked Senior shares remain outstanding claims; only an actual redemption reduces Senior NAV.
+            const seniorAssetsRedeemed = days === 0 ? BigInt(amount) : 0n;
             const expectedCoverage = senior
-                ? 100n * 1_000_000n / (1_000n - BigInt(amount))
+                ? 100n * 1_000_000n / (1_000n - seniorAssetsRedeemed)
                 : (250n - BigInt(amount)) * 1_000_000n / 1_000n;
             $require.eq(await cdo.coverage(), Number(expectedCoverage));
         }
