@@ -260,7 +260,11 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
             return 0;
         }
         if (isJrt(tranche) && owner != address(sharesCooldown)) {
-            (uint256 jrtNav, uint256 srtNav) = totalAssetsUnlocked();
+            if (address(sharesCooldown) == address(0)) {
+                return max;
+            }
+            (uint256 jrtNav, uint256 srtNav) = _totalAssetsConservative();
+            jrtNav = Math.saturatingSub(jrtNav, _lockedSharesValue(jrtVault, jrtNav));
             // Configured ratios have at most three decimal places; round required backing up.
             uint256 minimumJunior = Math.mulDiv(srtNav, accounting.minimumJrtSrtRatio(), 1e18, Math.Rounding.Ceil);
             uint256 maxUnlocked = Math.saturatingSub(jrtNav, minimumJunior);
@@ -273,6 +277,17 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
     /// @notice Unlocked quote limit further capped by the selected strategy route.
     function maxWithdrawUnlocked(address tranche, address owner, address token) external view returns (uint256) {
         return Math.min(maxWithdrawUnlocked(tranche, owner), strategy.maxWithdraw(tranche, token, 0));
+    }
+
+    /// @dev Public maximum quotes use lower Junior backing and higher Senior obligations.
+    function _totalAssetsConservative() internal view returns (uint256 jrtNav, uint256 srtNav) {
+        (
+            uint256 jrtNavLive,
+            uint256 srtNavLive,
+            uint256 jrtNavSettled,
+            uint256 srtNavSettled
+        ) = accounting.totalAssetsLiveAndSettled();
+        return (Math.min(jrtNavLive, jrtNavSettled), Math.max(srtNavLive, srtNavSettled));
     }
 
     /// @notice Determines the exit mode and associated parameters for a withdrawal from a specific tranche.

@@ -212,6 +212,95 @@ contract RedemptionAmountCoverageTest is UnlockedCoverageBase {
         assertEq(cdo.maxWithdrawUnlocked(address(jrt), alice), 200 ether);
     }
 
+    function test_publicMaximumUsesLowerJuniorAndHigherSeniorNav() public {
+        vm.prank(alice);
+        jrt.transfer(address(cooldown), 100 ether);
+        bytes memory query = abi.encodeWithSignature("totalAssetsLiveAndSettled()");
+        // 150 Junior minus 60 locked, less 5% of 1,200 Senior, leaves 30.
+        vm.mockCall(address(accounting), query, abi.encode(250 ether, 1_000 ether, 150 ether, 1_200 ether));
+        assertEq(cdo.maxWithdrawUnlocked(address(jrt), alice), 30 ether);
+        // The conservative choice must not depend on which side is live or settled.
+        vm.mockCall(address(accounting), query, abi.encode(150 ether, 1_200 ether, 250 ether, 1_000 ether));
+        assertEq(cdo.maxWithdrawUnlocked(address(jrt), alice), 30 ether);
+        vm.clearMockedCalls();
+    }
+
+    function test_noPendingLocksUsesReconciledGainBeforeCheckpoint() public {
+        vm.warp(block.timestamp + 2 days);
+        mtmStrategy.updateTotalAssets(1_375 ether);
+        assertEq(accounting.jrtBaseNav(), 250 ether);
+        assertEq(jrt.balanceOf(address(cooldown)), 0);
+        uint256 liveMax = cdo.maxWithdraw(address(jrt), alice);
+        assertGt(liveMax, 200 ether, "pending reconciliation increases withdrawal headroom");
+        assertEq(cdo.maxWithdrawUnlocked(address(jrt), alice), liveMax);
+        assertEq(jrt.maxWithdraw(alice), liveMax);
+        assertEq(jrt.maxWithdraw(address(token), alice), liveMax);
+        uint256 sharesMax = jrt.maxRedeem(alice);
+        // Both conversions round down; with PPS above one, the round trip can lose two wei.
+        assertLe(jrt.quoteRedeem(sharesMax, 0), liveMax);
+        assertApproxEqAbs(jrt.quoteRedeem(sharesMax, 0), liveMax, 2);
+        // Execution checkpoints the same gain before admitting the quoted request.
+        vm.prank(alice);
+        jrt.redeem(sharesMax, alice, alice);
+        assertGe(cdo.coverage(), 50_000);
+    }
+
+    function test_noPendingLocksPreservesReconciledLossLimit() public {
+        vm.warp(block.timestamp + 2 days);
+        mtmStrategy.updateTotalAssets(1_150 ether);
+        assertEq(accounting.jrtBaseNav(), 250 ether);
+        uint256 liveMax = cdo.maxWithdraw(address(jrt), alice);
+        assertLt(liveMax, 200 ether);
+        assertEq(cdo.maxWithdrawUnlocked(address(jrt), alice), liveMax);
+        assertEq(jrt.maxWithdraw(alice), liveMax);
+        assertEq(jrt.maxWithdraw(address(token), alice), liveMax);
+        uint256 sharesMax = jrt.maxRedeem(alice);
+        assertApproxEqAbs(jrt.quoteRedeem(sharesMax, 0), liveMax, 1);
+        vm.prank(alice);
+        jrt.redeem(sharesMax, alice, alice);
+        assertGe(cdo.coverage(), 50_000);
+    }
+
+    function _checkPendingLocksBeforeReconciliation(uint256 strategyNav) internal {
+        vm.prank(alice);
+        jrt.redeem(100 ether, alice, alice);
+        vm.warp(block.timestamp + 2 days);
+        mtmStrategy.updateTotalAssets(strategyNav);
+        assertEq(accounting.jrtBaseNav(), 250 ether);
+        (uint256 junior, uint256 senior, uint256 juniorSettled, uint256 seniorSettled) = accounting.totalAssetsLiveAndSettled();
+        junior = junior < juniorSettled ? junior : juniorSettled;
+        senior = senior > seniorSettled ? senior : seniorSettled;
+        uint256 expected = junior - junior * 100 ether / 250 ether - (senior * 0.05e18 + 1e18 - 1) / 1e18;
+        assertEq(cdo.maxWithdrawUnlocked(address(jrt), alice), expected);
+        assertEq(jrt.maxWithdraw(alice), expected);
+        assertEq(jrt.maxWithdraw(address(token), alice), expected);
+        uint256 maxShares = jrt.maxRedeem(alice);
+        assertLe(jrt.quoteRedeem(maxShares, 0), expected);
+        assertApproxEqAbs(jrt.quoteRedeem(maxShares, 0), expected, 2);
+        // The public quote must match its value after the same pending reconciliation is stored.
+        uint256 snapshot = vm.snapshotState();
+        vm.prank(address(jrt));
+        cdo.updateAccounting();
+        assertEq(jrt.maxWithdraw(alice), expected);
+        assertEq(jrt.maxRedeem(alice), maxShares);
+        assertTrue(vm.revertToState(snapshot));
+        vm.prank(alice);
+        jrt.withdraw(expected, alice, alice);
+        assertGe(cdo.coverage(), 50_000);
+        assertTrue(vm.revertToState(snapshot));
+        vm.prank(alice);
+        jrt.redeem(maxShares, alice, alice);
+        assertGe(cdo.coverage(), 50_000);
+    }
+
+    function test_pendingLocksQuoteReconciledGainBeforeCheckpoint() public {
+        _checkPendingLocksBeforeReconciliation(1_375 ether);
+    }
+
+    function test_pendingLocksQuoteReconciledLossBeforeCheckpoint() public {
+        _checkPendingLocksBeforeReconciliation(1_150 ether);
+    }
+
     function test_maxRedeemConvertsLockHeadroomAtNonUnitSharePrice() public {
         vm.prank(alice);
         jrt.transfer(address(cooldown), 150 ether);
