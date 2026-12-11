@@ -268,16 +268,7 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
 
     /** @dev Overloads {IERC4626-previewMint} to return the required Meta Token amount for minting the given number of shares. */
     function previewMint(address token, uint256 shares) public view returns (uint256) {
-        IStrategy strategy = cdo.strategy();
-        uint256 assetsNet = quoteMint(shares, 0);
-        uint256 feeBps = strategy.depositFeeBps(
-            address(this),
-            token,
-            // pre-fee net amount for mint quotes
-            strategy.convertToTokens(token, assetsNet, Math.Rounding.Ceil)
-        );
-        uint256 baseAssets = calculateGrossFromNet(assetsNet, feeBps);
-        uint256 tokenAssets = strategy.convertToTokens(token, baseAssets, Math.Rounding.Ceil);
+        (, uint256 tokenAssets) = _quoteMetaMint(token, shares);
         return tokenAssets;
     }
 
@@ -356,18 +347,7 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
     }
     function mint(address token, uint256 shares, address receiver, TDepositParams memory params) public virtual returns (uint256) {
         cdo.updateAccounting();
-
-        IStrategy strategy = cdo.strategy();
-        uint256 assetsNet = quoteMint(shares, 0);
-        uint256 feeBps = strategy.depositFeeBps(
-            address(this),
-            token,
-            // pre-fee net amount for mint quotes
-            strategy.convertToTokens(token, assetsNet, Math.Rounding.Ceil)
-        );
-        uint256 baseAssets = calculateGrossFromNet(assetsNet, feeBps);
-        // {Optimistic path} Reverts if token is not supported
-        uint256 tokenAssets = strategy.convertToTokens(token, baseAssets, Math.Rounding.Ceil);
+        (uint256 baseAssets, uint256 tokenAssets) = _quoteMetaMint(token, shares);
         _deposit(token, _msgSender(), receiver, baseAssets, tokenAssets, shares, params.strategyOptions);
         return tokenAssets;
     }
@@ -634,9 +614,7 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
     ///                If false, `amount` is the net amount to be received.
     /// @return The calculated exit fee amount
     function calculateExitFee (uint256 amount, uint256 fee, bool isGross) internal pure returns (uint256) {
-        return isGross
-            ? Math.mulDiv(amount, fee, 1e18, Math.Rounding.Ceil)
-            : Math.mulDiv(amount, fee, 1e18 - fee, Math.Rounding.Ceil);
+        return Math.mulDiv(amount, fee, isGross ? 1e18 : 1e18 - fee, Math.Rounding.Ceil);
     }
 
     /// @dev Converts the strategy fee from basis points to the exit-fee scale (1e18 = 100%).
@@ -649,6 +627,20 @@ contract Tranche is ITranche, CDOComponent, ERC4626Upgradeable, ERC20PermitUpgra
     /// @dev Returns the gross assets needed to cover the net amount and a fee in basis points, rounded up.
     function calculateGrossFromNet(uint256 assetsNet, uint256 feeBps) internal pure returns (uint256) {
         return Math.mulDiv(assetsNet, BPS_DENOMINATOR, BPS_DENOMINATOR - feeBps, Math.Rounding.Ceil);
+    }
+
+    /// @dev Shared mint quote; the strategy fee is quoted on the pre-fee net token amount.
+    function _quoteMetaMint(address token, uint256 shares) internal view returns (uint256 baseAssets, uint256 tokenAssets) {
+        IStrategy strategy = cdo.strategy();
+        uint256 assetsNet = quoteMint(shares, 0);
+        uint256 feeBps = strategy.depositFeeBps(
+            address(this),
+            token,
+            strategy.convertToTokens(token, assetsNet, Math.Rounding.Ceil)
+        );
+        baseAssets = calculateGrossFromNet(assetsNet, feeBps);
+        // Reverts if the token is not supported.
+        tokenAssets = strategy.convertToTokens(token, baseAssets, Math.Rounding.Ceil);
     }
 
     function validateRedemptionParams(TRedemptionParams memory params, IStrataCDO.TExitMode exitMode, uint256 exitFee, uint32 cooldownSec) internal pure {
