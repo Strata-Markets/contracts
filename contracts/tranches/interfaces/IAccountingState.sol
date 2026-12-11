@@ -8,6 +8,4 @@ interface IAccountingState {
     function valuationPrice () external view returns (uint128);
     function underwriterFeeBps() external view returns (uint256);
     function minimumJrtSrtRatio() external view returns (uint256);
-    function valuationEnteredAt() external view returns (uint64);
-    function valuationGracePeriod() external view returns (uint64);
 }
