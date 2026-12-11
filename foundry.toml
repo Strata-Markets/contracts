@@ -6,6 +6,7 @@ test = 'test'
 cache_path  = 'cache_forge'
 via_ir = true
 solc = '0.8.28'
+evm_version = 'cancun'
 dynamic_test_linking = true
 
 # STATE-01: bounded stateful campaigns; leave the ordinary unit/fork profile unchanged.
