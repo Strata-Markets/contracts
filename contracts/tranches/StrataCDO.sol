@@ -253,7 +253,7 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
     }
 
     /// @notice Public quote limit excluding pending Junior share locks, in base assets.
-    /// @dev Assumes Senior shares are not locked. Execution retains the accounting limit in maxWithdraw.
+    /// @dev Includes all Senior claims, including locked shares. Execution retains the accounting limit in maxWithdraw.
     function maxWithdrawUnlocked(address tranche, address owner) public view returns (uint256) {
         uint256 max = maxWithdraw(tranche, owner);
         if (max == 0) {
@@ -345,18 +345,16 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         accounting.accrueFee(isJrt(tranche), assets);
     }
 
-    /// @notice Returns tranche NAVs excluding assets locked in the shares cooldown (silo).
-    /// @dev Reads accounting totals and subtracts locked assets to compute available TVLs and coverage.
+    /// @notice Returns unlocked Junior NAV and total Senior NAV for coverage.
+    /// @dev Locked Senior shares remain outstanding claims and still require Junior backing.
     function totalAssetsUnlocked() public view returns (uint256 jrtNav, uint256 srtNav) {
         // Include stored Junior losses and use the same effective NAV for totals and locked shares.
         (jrtNav, srtNav, ) = accounting.totalAssetsCoverageT0();
 
         // Value silo shares pro rata without fetching a different live NAV.
         uint256 jrtNavLocked = _lockedSharesValue(jrtVault, jrtNav);
-        uint256 srtNavLocked = _lockedSharesValue(srtVault, srtNav);
 
         jrtNav = jrtNav > jrtNavLocked ? jrtNav - jrtNavLocked : 0;
-        srtNav = srtNav > srtNavLocked ? srtNav - srtNavLocked : 0;
         return (jrtNav, srtNav);
     }
 
@@ -372,8 +370,8 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         return Math.mulDiv(trancheNav, lockedShares, supply);
     }
 
-    /// @notice Returns the coverage ratio using available TVLs (assets not locked in the silo).
-    /// @dev Uses totals from totalAssetsUnlocked() so locked assets do not affect coverage.
+    /// @notice Returns unlocked Junior backing relative to total Senior claims.
+    /// @dev Junior locks reduce backing; Senior locks do not reduce outstanding claims.
     function coverage () public view returns (uint32) {
         return coverage(0, 0, 0, 0);
     }

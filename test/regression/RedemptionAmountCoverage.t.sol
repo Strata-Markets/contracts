@@ -117,6 +117,36 @@ contract RedemptionAmountCoverageTest is UnlockedCoverageBase {
         assertEq(duration, 0);
     }
 
+    function test_seniorLockAndCancelCannotBypassJuniorFloor() public {
+        vm.prank(alice);
+        jrt.redeem(150 ether, alice, alice);
+
+        // Make Senior locks reachable even at the high request-adjusted coverage.
+        cooldown.setVaultExitBounds(address(srt), ISharesCooldown.TExitUpperBounds({
+            p0: 50_000, p1: 200_000,
+            r0: ISharesCooldown.TExitParams(0, 7 days),
+            r1: ISharesCooldown.TExitParams(0, 7 days),
+            r2: ISharesCooldown.TExitParams(0, 7 days)
+        }));
+        vm.prank(bob);
+        srt.redeem(850 ether, bob, bob);
+        assertEq(srt.balanceOf(address(cooldown)), 850 ether);
+        assertEq(cdo.coverage(), 100_000, "Senior locks must not raise coverage");
+        assertEq(jrt.maxWithdraw(alice), 50 ether);
+
+        vm.expectRevert(ITranche.UnlockedCoverageLimitExceeded.selector);
+        vm.prank(alice);
+        jrt.withdraw(60 ether, alice, alice);
+        vm.expectRevert(ITranche.UnlockedCoverageLimitExceeded.selector);
+        vm.prank(alice);
+        jrt.redeem(60 ether, alice, alice);
+
+        vm.prank(bob);
+        cooldown.cancel(srt, bob, 0, ISharesCooldown.TCancelGuard({shares: 850 ether}));
+        assertEq(srt.balanceOf(bob), 1_000 ether);
+        assertEq(cdo.coverage(), 100_000, "Cancellation must not change coverage");
+    }
+
     function test_pendingLocksBlockNewWithdrawAndRedeemBelowFloor() public {
         vm.prank(alice);
         jrt.redeem(150 ether, alice, alice);

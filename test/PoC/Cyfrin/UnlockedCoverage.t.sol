@@ -162,8 +162,8 @@ contract UnlockedCoverageTest is UnlockedCoverageBase {
         _mark(liveAssets);
         (uint256 junior, uint256 senior) = cdo.totalAssetsUnlocked();
         assertEq(junior, 900e18);
-        assertEq(senior, 800e18);
-        assertEq(cdo.coverage(), 1_125_000);
+        assertEq(senior, 1000e18);
+        assertEq(cdo.coverage(), 900_000);
         (uint256 j0, uint256 s0,) = accounting.totalAssetsT0();
         assertEq(j0, 1000e18);
         assertEq(s0, 1000e18);

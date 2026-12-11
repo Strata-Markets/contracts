@@ -142,7 +142,7 @@ The Vault first updates accounting, then determines the request amount `A` in ba
 | `withdraw(token, tokenAmount, ...)` | The requested net output converted to base assets by the Strategy, rounding down. No exit fee is added to this coverage input. |
 | `redeem(shares, ...)` | The gross redeemable value of the shares before exit fees, using `quoteRedeem(shares, 0)` and the applicable redemption price. |
 
-Let `J` and `S` be the current unlocked Junior and Senior NAVs from Section 8. `StrataCDO` adjusts only the tranche being redeemed:
+Let `J` and `S` be the current unlocked Junior NAV and total Senior NAV from Section 8. `StrataCDO` adjusts only the tranche being redeemed:
 
 ```text
 Junior request: J_after = max(J - A, 0); S_after = S
@@ -204,7 +204,7 @@ While measured unlocked coverage remains below the minimum, further nonzero Juni
 
 Senior requests, zero-amount mode queries, and requests whose selected band has no lock skip this additional check. Silo-owned finalizations retain their bypass; matured requests remain redeemable subject to pauses and other execution checks.
 
-Public `maxRedeem` and both `maxWithdraw` overloads use `CDO.maxWithdrawUnlocked` directly. For ordinary Junior owners, the CDO reads `Accounting.totalAssetsLiveAndSettled()` and takes the minimum of live and settled Junior NAV and the maximum of live and settled Senior NAV. It values pending Junior locks against that conservative Junior NAV and subtracts the required Senior backing from the remaining unlocked NAV. If no Silo is configured, the CDO returns the existing Accounting limit. It reads the 18-decimal ratio directly from Accounting and rounds the required backing up to base-asset units. Configuration must restrict the ratio to three decimal places (percentage values with at most one decimal place), so it is exactly representable in ppm; no intermediate ratio conversion is needed. Enforcement of this precision restriction is left to the deferred off-chain configuration validation. This quote applies the unlocked floor even when the configured band has no share lock. It preserves withdrawal pauses and valuation-loss grace periods. Senior quotes and Silo-owned finalizations retain the existing accounting-limit path. This configuration assumes Senior shares are not subject to share locks. `maxRedeem` converts the gross asset limit to shares; token-specific `maxWithdraw` retains the route limit and converts the capped amount to output-token units.
+Public `maxRedeem` and both `maxWithdraw` overloads use `CDO.maxWithdrawUnlocked` directly. For ordinary Junior owners, the CDO reads `Accounting.totalAssetsLiveAndSettled()` and takes the minimum of live and settled Junior NAV and the maximum of live and settled Senior NAV. It values pending Junior locks against that conservative Junior NAV and subtracts the required Senior backing from the remaining unlocked NAV. If no Silo is configured, the CDO returns the existing Accounting limit. It reads the 18-decimal ratio directly from Accounting and rounds the required backing up to base-asset units. Configuration must restrict the ratio to three decimal places (percentage values with at most one decimal place), so it is exactly representable in ppm; no intermediate ratio conversion is needed. Enforcement of this precision restriction is left to the deferred off-chain configuration validation. This quote applies the unlocked floor even when the configured band has no share lock. It preserves withdrawal pauses and valuation-loss grace periods. Senior quotes and Silo-owned finalizations retain the existing accounting-limit path. Locked Senior shares remain included in the Senior NAV because they are outstanding claims. `maxRedeem` converts the gross asset limit to shares; token-specific `maxWithdraw` retains the route limit and converts the capped amount to output-token units.
 
 Transaction execution uses the original internal balance/accounting limit and checks the actual request through `calculateExitMode`, avoiding the extra public maximum calculation. Fee-share burns also retain the original limit. `CDO.maxWithdraw` remains unchanged, including its use by early finalization. The public quote takes the smaller of the existing Accounting limit and the unlocked headroom calculated on these conservative NAVs. The transaction admission check continues to use stored coverage NAVs after its accounting checkpoint. It therefore preserves Accounting's prospective-NAV restrictions as well. Public maxima can still differ from execution because of fees, accounting updates, or route restrictions; the new cap addresses unlocked coverage rather than guaranteeing an executable maximum.
 
@@ -262,17 +262,17 @@ Exit bands control the timing and fees of that Junior exit. A nonzero cooldown d
 
 Matured Silo withdrawals bypass the accounting ratio restriction, while pauses and other execution checks still apply. The minimum ratio is therefore not an unconditional floor maintained after every redemption.
 
-Separately, exit-band selection starts from NAV excluding shares already locked in the Silo. Stored accounting NAV and the pro-rata value of Silo shares use the same valuation basis:
+Separately, exit-band selection starts from unlocked Junior NAV and total Senior NAV. Stored Junior accounting NAV and the pro-rata value of locked Junior shares use the same valuation basis:
 
 $$
 \text{JuniorNAV} = \text{JuniorTVL} - \text{JuniorTVLInSilo}
 $$
 
 $$
-\text{SeniorNAV} = \text{SeniorTVL} - \text{SeniorTVLInSilo}
+\text{SeniorNAV} = \text{SeniorTVL}
 $$
 
-Section 6.1.1 then adjusts these unlocked NAVs for the new redemption request. This exit-band estimate is separate from the accounting limits described above.
+Locked Senior shares remain outstanding claims and still require Junior backing. Moving Senior shares into or out of the Silo does not itself change this coverage ratio; fees and actual redemptions can still change NAV. Section 6.1.1 then adjusts these NAVs for the new redemption request. This exit-band estimate is separate from the accounting limits described above.
 
 ---
 
