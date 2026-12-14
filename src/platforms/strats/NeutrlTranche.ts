@@ -24,7 +24,7 @@ export const NeutrlTranche = <ICDO> {
         withdrawalsEnabled: true,
 
         sharesCooldown: [
-            { covPct: 10, feeBps: 0, lock: '35days' },
+            { covPct: 10, feeBps: 0, lock: '30days' },
             { covPct: 20, feeBps: 10, lock: '10days' },
             { covPct: 0, feeBps: 20, lock: 0 },
         ],

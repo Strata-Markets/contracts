@@ -294,6 +294,14 @@ contract SIP2Test is NeutrlDeploy {
         uint256 redeemShares = maxRedeemable;
         assertGt(redeemShares, 0, "Should have shares to redeem");
 
+        // The maximum redemption lowers coverage from 75% to 5%, selecting the lower band.
+        (mode, exitFee, cooldownSeconds) = cdo.calculateExitMode(
+            address(jrtVault), alice, jrtVault.quoteRedeem(redeemShares, 0)
+        );
+        assertEq(uint256(mode), uint256(IStrataCDO.TExitMode.SharesLock));
+        assertEq(exitFee, uint256(FEE_2_PERCENT) * 1e18 / 1e6);
+        assertEq(cooldownSeconds, COOLDOWN_7_DAYS);
+
         // Calculate expected fee and net shares
         uint256 expectedFeeShares = (redeemShares * exitFee) / 1e18;
         uint256 expectedNetShares = redeemShares - expectedFeeShares;
@@ -429,16 +437,15 @@ contract SIP2Test is NeutrlDeploy {
         _depositToJrt(alice, DEPOSIT_AMOUNT * 3);
         _depositToSrt(alice, DEPOSIT_AMOUNT * 4); // 75% coverage
 
-        // Get cooldown period
-        (,, uint32 cooldownSeconds) = cdo.calculateExitMode(address(jrtVault), alice);
-
         uint256 redeemShares = jrtVault.maxRedeem(alice);
 
         vm.prank(alice);
         jrtVault.redeem(sNUSD, redeemShares, alice, alice);
 
-        // Wait for cooldown to complete
-        vm.warp(block.timestamp + cooldownSeconds);
+        // Use the amount-aware request deadline, not the pre-redemption coverage band.
+        (uint64 unlockAt,,,) = sharesCooldown.activeRequests(address(jrtVault), alice, 0);
+        assertEq(unlockAt, block.timestamp + COOLDOWN_7_DAYS);
+        vm.warp(unlockAt);
 
         // Try to call finalizeWithFee after cooldown - should revert
         vm.prank(alice);

@@ -292,6 +292,14 @@ contract DiscreteAccounting is IAccounting, CDOComponent {
         reserveNavT0 = reserveNav;
     }
 
+    /// @notice Returns stored effective NAVs used for coverage calculations.
+    /// @dev Caps Junior NAV at min(base, projected), then applies valuation adjustments.
+    ///      Does not refresh strategy assets or unwind projections for conservative pricing.
+    function totalAssetsCoverageT0() public view returns (uint256 jrtNavT0, uint256 srtNavT0, uint256 reserveNavT0) {
+        (jrtNavT0, srtNavT0) = calcEffectiveNav(Math.min(jrtBaseNav, jrtNavProjected), srtBaseNav);
+        reserveNavT0 = reserveNav;
+    }
+
     /// @notice Returns current reserve value
     /// @dev This method returns the maximum amount that `reduceReserve` can handle
     /// @return The current reserve Net Asset Value (NAV)

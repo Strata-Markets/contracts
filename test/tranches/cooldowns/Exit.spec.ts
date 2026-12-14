@@ -143,6 +143,99 @@ UTest.create({
             }
         })
     },
+    async 'redemption amount aware coverage' () {
+        await $tranche.deposit(jrtVault, alice, USDe, 250);
+        await $tranche.deposit(srtVault, alice, USDe, 1_000);
+        for (const vault of [jrtVault, srtVault]) {
+            await $exitMode.set(sharesCooldown, configManager, vault.address, [
+                { covPct: 5, feePct: 0, lock: '7days' },
+                { covPct: 20, feePct: 0, lock: '14days' },
+                { covPct: 0, feePct: 0, lock: 0 },
+            ]);
+        }
+        await cdo.$receipt().setExitFees({ address: configManager.address, type: 'impersonated' }, 0n, 0n);
+        await $hh.test.snapshot('exit-amount-aware');
+
+        async function checkExit(method: 'redeem' | 'withdraw', amount: number, days: number, senior = false) {
+            const vault = senior ? srtVault : jrtVault;
+            if (senior) {
+                // Previously locked Junior shares leave 10% unlocked coverage.
+                await jrtVault.$receipt().transfer(alice, sharesCooldown.address, $bigint.toWei(150));
+            }
+            $require.eq(await cdo.coverage(), senior ? 100_000 : 250_000);
+            const baseAssets = $bigint.toWei(amount);
+            const duration = days * 24 * 60 * 60;
+            const expectedMode = days === 0 ? 1 : 3; // Fee / SharesLock
+            const mode = await cdo.calculateExitMode(vault.address, alice.address, baseAssets);
+            $require.eq(mode.mode, expectedMode);
+            $require.eq(mode.cooldownSeconds, duration);
+            $require.eq(mode.fee, 0n);
+
+            const assetsBefore = await USDe.balanceOf(alice.address);
+            const sharesBefore = await vault.balanceOf(alice.address);
+            // The fixture starts at a 1:1 share price, so both calls represent the same exit.
+            const tx = method === 'redeem'
+                ? await vault.$receipt().redeem(alice, baseAssets, alice.address, alice.address)
+                : await vault.$receipt().withdraw(alice, baseAssets, alice.address, alice.address);
+            const exits = vault.extractLogsOnExit(tx.receipt);
+            $require.eq(exits.length, 1);
+            $require.eq(exits[0].params.exitMode, expectedMode);
+            $require.eq(exits[0].params.cooldownSeconds, duration);
+            $require.eq(exits[0].params.exitFee, 0n);
+            $require.eq(await vault.balanceOf(alice.address), sharesBefore - baseAssets);
+
+            const assetsReceived = await USDe.balanceOf(alice.address) - assetsBefore;
+            const balance = await sharesCooldown.balanceOf(vault.address, alice.address);
+            if (days === 0) {
+                $require.eq(assetsReceived, baseAssets);
+                $require.eq(balance.totalRequests, 0);
+                $require.eq(await vault.balanceOf(sharesCooldown.address), 0n);
+            } else {
+                $require.eq(assetsReceived, 0n);
+                $require.eq(balance.totalRequests, 1);
+                $require.eq(balance.pending, baseAssets);
+                const request = await sharesCooldown.activeRequests(vault.address, alice.address, 0n);
+                const block = await client.getBlock(tx.receipt.blockNumber);
+                $require.eq(request.unlockAt, Number(block.timestamp) + duration);
+                $require.eq(request.shares, baseAssets);
+                $require.eq(await vault.balanceOf(sharesCooldown.address), baseAssets);
+            }
+            // Locked Senior shares remain outstanding claims; only an actual redemption reduces Senior NAV.
+            const seniorAssetsRedeemed = days === 0 ? BigInt(amount) : 0n;
+            const expectedCoverage = senior
+                ? 100n * 1_000_000n / (1_000n - seniorAssetsRedeemed)
+                : (250n - BigInt(amount)) * 1_000_000n / 1_000n;
+            $require.eq(await cdo.coverage(), Number(expectedCoverage));
+        }
+
+        const suite = {
+            async $teardown () {
+                await $hh.test.reset('exit-amount-aware');
+            },
+            async 'small senior redemption remains locked' () {
+                await checkExit('redeem', 100, 14, true);
+            },
+            async 'large senior redemption raises coverage and removes lock' () {
+                await checkExit('redeem', 600, 0, true);
+            },
+        };
+        for (const method of ['redeem', 'withdraw'] as const) {
+            for (const [amount, days, coverage] of [
+                [10, 0, '24%'],
+                [49, 0, '20.1%'],
+                [50, 14, '20% (upper boundary)'],
+                [150, 14, '10%'],
+                [199, 14, '5.1%'],
+                [200, 7, '5% (lower boundary)'],
+                [210, 7, '4%'],
+            ] as const) {
+                suite[`${method} ${amount}: ${coverage} coverage, ${days} days lock`] = async () => {
+                    await checkExit(method, amount, days);
+                };
+            }
+        }
+        return UTest.create(suite);
+    },
     async 'senior redemption' () {
 
         await $tranche.deposit(jrtVault, alice, USDe, 100.0);

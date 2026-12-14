@@ -252,33 +252,87 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         return Math.min(maxWithdraw(tranche, owner), strategy.maxWithdraw(tranche, token, 0));
     }
 
+    /// @notice Public quote limit excluding pending Junior share locks, in base assets.
+    /// @dev Includes all Senior claims, including locked shares. Execution retains the accounting limit in maxWithdraw.
+    function maxWithdrawUnlocked(address tranche, address owner) public view returns (uint256) {
+        uint256 max = maxWithdraw(tranche, owner);
+        if (max == 0) {
+            return 0;
+        }
+        if (isJrt(tranche) && owner != address(sharesCooldown)) {
+            if (address(sharesCooldown) == address(0)) {
+                return max;
+            }
+            (uint256 jrtNav, uint256 srtNav) = _totalAssetsConservative();
+            jrtNav = Math.saturatingSub(jrtNav, _lockedSharesValue(jrtVault, jrtNav));
+            // Configured ratios have at most three decimal places; round required backing up.
+            uint256 minimumJunior = Math.mulDiv(srtNav, accounting.minimumJrtSrtRatio(), 1e18, Math.Rounding.Ceil);
+            uint256 maxUnlocked = Math.saturatingSub(jrtNav, minimumJunior);
+            return Math.min(max, maxUnlocked);
+        }
+
+        return max;
+    }
+
+    /// @notice Unlocked quote limit further capped by the selected strategy route.
+    function maxWithdrawUnlocked(address tranche, address owner, address token) external view returns (uint256) {
+        return Math.min(maxWithdrawUnlocked(tranche, owner), strategy.maxWithdraw(tranche, token, 0));
+    }
+
+    /// @dev Public maximum quotes use lower Junior backing and higher Senior obligations.
+    function _totalAssetsConservative() internal view returns (uint256 jrtNav, uint256 srtNav) {
+        (
+            uint256 jrtNavLive,
+            uint256 srtNavLive,
+            uint256 jrtNavSettled,
+            uint256 srtNavSettled
+        ) = accounting.totalAssetsLiveAndSettled();
+        return (Math.min(jrtNavLive, jrtNavSettled), Math.max(srtNavLive, srtNavSettled));
+    }
+
     /// @notice Determines the exit mode and associated parameters for a withdrawal from a specific tranche.
     /// @dev Checks if shares cooldown is configured and calculates exit parameters based on coverage ratio.
     ///      If the owner is the shares cooldown contract, returns ERC4626 mode with no fees.
-    ///      Otherwise, returns either SharesLock mode (if cooldown required) or Fee mode with applicable fees.
+    ///      Junior lock requests below the unlocked floor return CoverageBlocked; other requests return SharesLock or Fee.
     /// @param tranche The address of the tranche (junior or senior).
     /// @param owner The shares owner. No fee or cooldown is applied when the shares cooldown contract redeems.
-    /// @return mode The exit mode (ERC4626, SharesLock, or Fee).
+    /// @return mode The exit mode (ERC4626, SharesLock, Fee, or CoverageBlocked).
     /// @return fee The exit fee in 18 decimals (0 if no fee applies).
     /// @return cooldownSeconds The cooldown period in seconds (0 if no cooldown applies).
     function calculateExitMode (address tranche, address owner) external view returns (TExitMode mode, uint256 fee, uint32 cooldownSeconds) {
+        return calculateExitMode(tranche, owner, 0);
+    }
+
+    function calculateExitMode (address tranche, address owner, uint256 baseAssetsOut) public view returns (TExitMode mode, uint256 fee, uint32 cooldownSeconds) {
+        bool isJrt_ = isJrt(tranche);
         if (address(sharesCooldown) != address(0)) {
             if (owner == address(sharesCooldown)) {
                 return (TExitMode.ERC4626, 0, 0);
             }
-            uint32 cov = coverage();
+            uint32 cov = coverage(
+                0,
+                isJrt_ ? baseAssetsOut : 0,
+                0,
+                !isJrt_ ? baseAssetsOut : 0
+            );
             ISharesCooldown.TExitParams memory exit = sharesCooldown.calculateExitParams(tranche, cov);
             if (exit.feePpm > 0) {
                 // Convert to 18 decimals
                 fee = uint256(exit.feePpm) * 1e18 / 1e6;
             }
             if (exit.sharesLock > 0) {
+                // Reuse request-adjusted coverage, rounded down to ppm and scaled to Accounting's precision.
+                // Configuration must keep the lowest Junior band locked and its threshold above the floor.
+                if (isJrt_ && baseAssetsOut > 0) {
+                    if (accounting.minimumJrtSrtRatio() > uint256(cov) * 1e12) {
+                        return (TExitMode.CoverageBlocked, 0, 0);
+                    }
+                }
                 return (TExitMode.SharesLock, fee, exit.sharesLock);
             }
         }
         if (fee == 0) {
             // default
-            bool isJrt_ = isJrt(tranche);
             fee = isJrt_ ? exitFeeJrt : exitFeeSrt;
         }
         return (TExitMode.Fee, fee, 0);
@@ -291,33 +345,46 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
         accounting.accrueFee(isJrt(tranche), assets);
     }
 
-    /// @notice Returns tranche NAVs excluding assets locked in the shares cooldown (silo).
-    /// @dev Reads accounting totals and subtracts locked assets to compute available TVLs and coverage.
+    /// @notice Returns unlocked Junior NAV and total Senior NAV for coverage.
+    /// @dev Locked Senior shares remain outstanding claims and still require Junior backing.
     function totalAssetsUnlocked() public view returns (uint256 jrtNav, uint256 srtNav) {
-        // Use the same stored effective NAV for totals and locked shares.
-        (jrtNav, srtNav, ) = accounting.totalAssetsT0();
+        // Include stored Junior losses and use the same effective NAV for totals and locked shares.
+        (jrtNav, srtNav, ) = accounting.totalAssetsCoverageT0();
 
         // Value silo shares pro rata without fetching a different live NAV.
         uint256 jrtNavLocked = _lockedSharesValue(jrtVault, jrtNav);
-        uint256 srtNavLocked = _lockedSharesValue(srtVault, srtNav);
 
         jrtNav = jrtNav > jrtNavLocked ? jrtNav - jrtNavLocked : 0;
-        srtNav = srtNav > srtNavLocked ? srtNav - srtNavLocked : 0;
         return (jrtNav, srtNav);
     }
 
     function _lockedSharesValue(ITranche vault, uint256 trancheNav) internal view returns (uint256) {
+        uint256 lockedShares = vault.balanceOf(address(sharesCooldown));
+        if (lockedShares == 0) {
+            return 0;
+        }
         uint256 supply = vault.totalSupply();
         if (supply == 0) {
             return 0;
         }
-        return Math.mulDiv(trancheNav, vault.balanceOf(address(sharesCooldown)), supply);
+        return Math.mulDiv(trancheNav, lockedShares, supply);
     }
 
-    /// @notice Returns the coverage ratio using available TVLs (assets not locked in the silo).
-    /// @dev Uses totals from totalAssetsUnlocked() so locked assets do not affect coverage.
+    /// @notice Returns unlocked Junior backing relative to total Senior claims.
+    /// @dev Junior locks reduce backing; Senior locks do not reduce outstanding claims.
     function coverage () public view returns (uint32) {
+        return coverage(0, 0, 0, 0);
+    }
+
+    function coverage (
+        uint256 jrtAssetsIn,
+        uint256 jrtAssetsOut,
+        uint256 srtAssetsIn,
+        uint256 srtAssetsOut
+    ) internal view returns (uint32) {
         (uint256 jrtNav, uint256 srtNav) = totalAssetsUnlocked();
+        jrtNav = Math.saturatingSub(jrtNav + jrtAssetsIn, jrtAssetsOut);
+        srtNav = Math.saturatingSub(srtNav + srtAssetsIn, srtAssetsOut);
         if (srtNav == 0) {
             return type(uint32).max;
         }

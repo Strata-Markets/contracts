@@ -34,6 +34,10 @@ interface IAccounting is ICDOComponent, IAprPairFeedListener, IAccountingState {
     ) external returns (uint256 insuranceBaseOut);
 
     function totalAssetsT0() external view returns (uint256 jrtNavT0, uint256 srtNavT0, uint256 reserveNavT0);
+    /// @notice Returns stored effective NAVs used for coverage calculations.
+    /// @dev Caps Junior NAV at min(base, projected), then applies valuation adjustments.
+    ///      Does not refresh strategy assets or unwind projections for conservative pricing.
+    function totalAssetsCoverageT0() external view returns (uint256 jrtNavT0, uint256 srtNavT0, uint256 reserveNavT0);
     function totalAssets () external view returns (uint256 jrtNavT1, uint256 srtNavT1, uint256 reserveNavT1);
     function totalAssetsSettled () external view returns (uint256 jrtNavSettled, uint256 srtNavSettled, uint256 reserveNavSettled);
     function totalAssetsLiveAndSettled() external view returns (

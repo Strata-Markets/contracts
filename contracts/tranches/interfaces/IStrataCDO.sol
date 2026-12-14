@@ -14,7 +14,8 @@ interface IStrataCDO {
         Fee,
         AssetsLock,
         SharesLock,
-        ERC4626
+        ERC4626,
+        CoverageBlocked
     }
 
     function baseAssetDecimals() external view returns (uint256);
@@ -59,10 +60,15 @@ interface IStrataCDO {
         bytes memory strategyOptions
     ) external;
 
+    /// @notice Stored tranche NAVs excluding shares held by SharesCooldown.
+    function totalAssetsUnlocked() external view returns (uint256 jrtNav, uint256 srtNav);
+
     function maxWithdraw(address tranche) external view returns (uint256);
     function maxWithdraw(address tranche, address owner) external view returns (uint256);
     /// @notice Withdrawal limit in base assets for the requested token route.
     function maxWithdraw(address tranche, address owner, address token) external view returns (uint256);
+    function maxWithdrawUnlocked(address tranche, address owner) external view returns (uint256);
+    function maxWithdrawUnlocked(address tranche, address owner, address token) external view returns (uint256);
     function maxDeposit(address tranche) external view returns (uint256);
     /// @notice Deposit limit in base assets for the requested token route.
     function maxDeposit(address tranche, address token) external view returns (uint256);
@@ -77,7 +83,8 @@ interface IStrataCDO {
     function exitFeeJrt () external view returns (uint256);
     function exitFeeSrt () external view returns (uint256);
 
-    function calculateExitMode (address tranche, address owner) external view returns (TExitMode mode, uint256 feeBps, uint32 coverage);
+    function calculateExitMode (address tranche, address owner) external view returns (TExitMode mode, uint256 feeBps, uint32 cooldownSeconds);
+    function calculateExitMode (address tranche, address owner, uint256 assets) external view returns (TExitMode mode, uint256 feeBps, uint32 cooldownSeconds);
 
     function setActionStates (address tranche, bool isDepositEnabled, bool isWithdrawEnabled) external;
     function setValuationPrice (uint128 valuationPrice) external;

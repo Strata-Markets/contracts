@@ -36,7 +36,9 @@ contract StrategyWithdrawalFeesTest is RoundTripStackBase {
     }
 
     function _erc4626Mode() internal {
-        vm.mockCall(address(cdo), abi.encodeWithSelector(IStrataCDO.calculateExitMode.selector),
+        vm.mockCall(address(cdo), abi.encodeWithSignature("calculateExitMode(address,address,uint256)"),
+            abi.encode(IStrataCDO.TExitMode.ERC4626, uint256(0), uint32(0)));
+        vm.mockCall(address(cdo), abi.encodeWithSignature("calculateExitMode(address,address)"),
             abi.encode(IStrataCDO.TExitMode.ERC4626, uint256(0), uint32(0)));
     }
 

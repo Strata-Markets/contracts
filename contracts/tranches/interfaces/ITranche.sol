@@ -33,6 +33,7 @@ interface ITranche is ICDOComponent, IMetaVault {
     }
 
     error RedemptionParamsMismatch(TRedemptionParams requested, TRedemptionExitParams current);
+    error UnlockedCoverageLimitExceeded();
 
     /// @notice Quotes redeemable assets using the supplied exit fee.
     function quoteRedeem(uint256 sharesGross, uint256 fee) external view returns (uint256 assetsNet);
