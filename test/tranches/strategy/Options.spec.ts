@@ -70,6 +70,7 @@ UTest.create({
                     USDe.transfer(receiver, baseAssets);
                     return baseAssets;
                 }
+                function onAccountingUpdated() external {}
                 function totalAssets(uint256 nav, uint256) public pure returns (uint256) {
                     return nav;
                 }

@@ -119,6 +119,8 @@ contract MockSingleStrategy is IStrategy {
     function setTotalAssets(uint256 assets) external {
         totalAssetsValue = assets;
     }
+    function onAccountingUpdated () external {}
+
     function configure () external {
 
     }

@@ -240,7 +240,13 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
     /// @notice Refreshes accounting state before tranche deposit or redemption flows.
     /// @dev Called by tranche contracts to sync balances with current strategy TVL.
     function updateAccounting () external onlyTranche {
+        _updateAccounting();
+    }
+
+    /// @dev The strategy learns that its NAV was booked, so epoch-based strategies can mark the epoch.
+    function _updateAccounting () internal {
         accounting.updateAccounting();
+        strategy.onAccountingUpdated();
     }
 
     function deposit(address tranche, address token, uint256 tokenAmount, uint256 baseAssets, bytes memory strategyOptions) external onlyTranche nonReentrant {
@@ -406,6 +412,8 @@ contract StrataCDO is IErrors, IStrataCDO, IStrataCDOSetters, AccessControlled {
     function distributeReserve (uint256 jrtAmountIn, uint256 srtAmountIn) external onlyRole(RESERVE_MANAGER_ROLE) {
         // The accounting contract reverts if reserves are insufficient.
         accounting.reduceReserve(jrtAmountIn + srtAmountIn, jrtAmountIn, srtAmountIn);
+        // The call above also books the strategy NAV.
+        strategy.onAccountingUpdated();
         emit ReserveDistributed(jrtAmountIn, srtAmountIn);
     }
 

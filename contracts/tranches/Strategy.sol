@@ -123,4 +123,9 @@ abstract contract Strategy is IStrategy, CDOComponent {
     function configure () external virtual onlyCDO {
         // No default configuration
     }
+
+    /// @inheritdoc IStrategy
+    /// @dev Empty by default. Composite strategies don't forward it: a composite can keep the projection while one
+    ///      sub-strategy has news, so sub-strategies mark their epochs in their own flows.
+    function onAccountingUpdated () external virtual {}
 }

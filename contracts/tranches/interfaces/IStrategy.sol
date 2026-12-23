@@ -76,4 +76,7 @@ interface IStrategy is ICDOComponent {
     function getRate() external view returns (uint256);
 
     function configure () external;
+
+    /// @notice Called by the CDO after the accounting booked the strategy NAV.
+    function onAccountingUpdated () external;
 }

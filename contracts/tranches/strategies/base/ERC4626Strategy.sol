@@ -344,11 +344,15 @@ abstract contract ERC4626Strategy is Strategy {
      * @notice Checks if withdrawals are enabled for a specific token and tranche combination
      * @dev Does not validate if the token is supported by the strategy - caller must ensure token validity.
      *      Returns true if withdrawals are not paused for the given tranche type (JRT/SRT).
-     * @param tranche The address of the tranche (JRT or SRT)
+     * @param tranche The address of the tranche (JRT or SRT), or address(0) for a MultiStrategy rebalance
      * @param token The address of the token to check (not validated against supported tokens)
      * @return True if withdrawals are enabled (not paused), false otherwise
      */
     function isTokenEnabledForWithdrawal(address tranche, address token) public view returns (bool) {
+        if (tranche == address(0)) {
+            // MultiStrategy uses address(0) for internal rebalances, which bypass tranche-specific pauses.
+            return true;
+        }
         bool isWithdrawalPaused = cdo.isJrt(tranche)
             ? tokenConfigs[token].jrtWithdrawalsPaused
             : tokenConfigs[token].srtWithdrawalsPaused;
@@ -359,11 +363,15 @@ abstract contract ERC4626Strategy is Strategy {
      * @notice Checks if deposits are enabled for a specific token and tranche combination
      * @dev Does not validate if the token is supported by the strategy - caller must ensure token validity.
      *      Returns true if deposits are not paused for the given tranche type (JRT/SRT).
-     * @param tranche The address of the tranche (JRT or SRT)
+     * @param tranche The address of the tranche (JRT or SRT), or address(0) for a MultiStrategy rebalance
      * @param token The address of the token to check (not validated against supported tokens)
      * @return True if deposits are enabled (not paused), false otherwise
      */
     function isTokenEnabledForDeposit(address tranche, address token) public view returns (bool) {
+        if (tranche == address(0)) {
+            // MultiStrategy uses address(0) for internal rebalances, which bypass tranche-specific pauses.
+            return true;
+        }
         bool isDepositPaused = cdo.isJrt(tranche)
             ? tokenConfigs[token].jrtDepositsPaused
             : tokenConfigs[token].srtDepositsPaused;

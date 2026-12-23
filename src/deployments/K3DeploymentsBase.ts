@@ -105,17 +105,25 @@ export class K3DeploymentsBase extends DeploymentsBase<{
         };
     }
 
+    /** The K3 exit handler needs the strategy address, so it's set in `ensureStrategy`. */
     async ensureUnstakeImplemenetations(): Promise<{ token: TEth.Address; impl: IBeaconProxy }[]> {
+        return [];
+    }
+
+    protected async ensureExitHandler(strategy: K3Strategy, unstakeCooldown: UnstakeCooldown): Promise<IBeaconProxy> {
         let { k3Vault } = await this.ensureUnderlying();
-        let { contractBeaconProxy: k3CooldownRequestImpl } = await this.ds.ensureWithBeacon(K3CooldownRequestImpl, {
+        let { contractBeaconProxy: handler } = await this.ds.ensureWithBeacon(K3CooldownRequestImpl, {
             id: this.getContractId('K3CooldownRequestBeacon'),
-            arguments: [k3Vault.address],
+            arguments: [k3Vault.address, strategy.address],
             initialize: [$address.ZERO, $address.ZERO],
         });
-
-        return [
-            { token: k3Vault.address, impl: k3CooldownRequestImpl },
-        ];
+        await this.ds.configure(unstakeCooldown, {
+            shouldUpdate: async () => $address.eq(await unstakeCooldown.implementations(k3Vault.address), handler.address) === false,
+            updater: async () => {
+                await unstakeCooldown.$receipt().setImplementations(this.owner, [k3Vault.address], [handler.address]);
+            }
+        });
+        return handler;
     }
 
     protected async ensureStrategy(
@@ -135,6 +143,7 @@ export class K3DeploymentsBase extends DeploymentsBase<{
                 unstakeCooldown.address,
             ],
         });
+        await this.ensureExitHandler(strategy, unstakeCooldown);
         return { strategy };
     }
 
